@@ -142,9 +142,9 @@ function initAiClient() {
       if (!response.ok) {
         status.className = 'ai-status is-error';
         if (payload.code === 'MISSING_API_KEY') {
-          status.textContent = 'Cloudflare Worker is connected, but GEMINI_API_KEY is not set yet. Set the Worker secret to enable live AI generation, or use Generate ChatGPT Prompt.';
+          status.textContent = 'Cloudflare Worker is connected, but GEMINI_API_KEY is not set yet. Set the Worker secret to enable live AI generation, or use Prompt for AI.';
         } else {
-          status.textContent = payload.error || 'Could not reach /api/plan. Run via Cloudflare Workers or use Generate ChatGPT Prompt.';
+          status.textContent = payload.error || 'Could not reach /api/plan. Run via Cloudflare Workers or use Prompt for AI.';
         }
         return;
       }
@@ -153,7 +153,7 @@ function initAiClient() {
       renderAiPlan(content, payload);
     } catch {
       status.className = 'ai-status is-error';
-      status.textContent = 'AI API is not reachable in static preview mode. Deploy or run with Wrangler (`npx wrangler dev`) to use live Gemini generation, or use Generate ChatGPT Prompt.';
+      status.textContent = 'AI API is not reachable in static preview mode. Deploy or run with Wrangler (`npx wrangler dev`) to use live Gemini generation, or use Prompt for AI.';
     } finally {
       trigger.disabled = false;
     }
