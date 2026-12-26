@@ -63,8 +63,13 @@
         <div class="budget-summary" aria-live="polite"><div><span>Total campaign budget</span><strong id="total-budget">—</strong></div><div><span>Estimated daily budget</span><strong id="daily-budget">Enter a budget and duration</strong></div></div>
       </section>
       <div id="form-errors" class="form-errors" role="alert" hidden></div>
-      <div class="form-actions"><button class="button button-primary" type="submit">Generate ChatGPT Prompt <span aria-hidden="true">↗</span></button><button class="button button-secondary" id="track-campaign" type="button">Track Campaign</button><p>Your campaign information stays in this page until you copy and paste it.</p></div>
+      <div class="form-actions"><button class="button button-primary" id="generate-ai-plan" type="button">Generate AI Plan ✦</button><button class="button button-secondary" type="submit">Generate ChatGPT Prompt <span aria-hidden="true">↗</span></button><button class="button button-secondary" id="track-campaign" type="button">Track Campaign</button><p>Runs via your isolated Cloudflare Worker or generates a local prompt.</p></div>
     </form>
+    <section id="ai-plan-panel" class="card ai-plan-panel" aria-labelledby="ai-plan-heading" hidden>
+      <div class="prompt-title"><div><p class="eyebrow">GEMINI AI STRATEGY</p><h2 id="ai-plan-heading" tabindex="-1">Your tailored boost plan</h2></div><span class="ready-badge">3-Model Topology</span></div>
+      <p id="ai-plan-status" class="ai-status" role="status" aria-live="polite"></p>
+      <div id="ai-plan-content"></div>
+    </section>
     <section id="prompt-panel" class="card prompt-panel" aria-labelledby="prompt-heading" hidden>
       <div class="prompt-title"><div><p class="eyebrow">READY TO ANALYZE</p><h2 id="prompt-heading" tabindex="-1">Your campaign prompt</h2></div><span id="prompt-badge" class="ready-badge">Generated</span></div>
       <p class="prompt-help">Review the prompt, copy it, then paste and submit it inside ChatGPT.</p>
@@ -195,5 +200,6 @@
   </section>
   <footer class="shell">Meta Ads Planner <span aria-hidden="true">·</span> Campaign recommendations are guidance, not a guarantee of results.</footer>
   <script type="module" src="app.js?v=client-report-v1"></script>
+  <script type="module" src="src/ai-client.js"></script>
 </body>
 </html>
