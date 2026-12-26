@@ -80,6 +80,30 @@ async function callGeminiJson({ apiKey, model, systemInstruction, prompt, fetchI
   }
 }
 
+function formatHistoryContext(pageHistory) {
+  if (!pageHistory || !pageHistory.totalBoosts) return '';
+  const t = pageHistory.totals || {};
+  const lines = [
+    '',
+    'CUSTOMER HISTORICAL PERFORMANCE (use this to beat previous results):',
+    `- Past boosts tracked: ${pageHistory.totalBoosts} (${pageHistory.completedBoosts ?? 0} completed)`,
+    `- Historical totals: $${Number(t.spend ?? 0).toFixed(2)} spend, ${t.results ?? 0} results`,
+    `- Historical averages: CPA ${t.avgCpa !== null && t.avgCpa !== undefined ? `$${t.avgCpa}` : 'N/A'}, CPC ${t.avgCpc !== null && t.avgCpc !== undefined ? `$${t.avgCpc}` : 'N/A'}, CPM ${t.avgCpm !== null && t.avgCpm !== undefined ? `$${t.avgCpm}` : 'N/A'}, ROAS ${t.avgRoas !== null && t.avgRoas !== undefined ? `${t.avgRoas}x` : 'N/A'}`,
+  ];
+  if (pageHistory.best) lines.push(`- Best past boost: "${pageHistory.best.purpose}" (${pageHistory.best.results} results at $${pageHistory.best.cpa} CPA)`);
+  if (pageHistory.worst && pageHistory.worst.purpose !== pageHistory.best?.purpose) {
+    lines.push(`- Weakest past boost: "${pageHistory.worst.purpose}" ($${pageHistory.worst.cpa} CPA)`);
+  }
+  const lessons = (pageHistory.recentBoosts || [])
+    .filter(b => b.postMortem)
+    .slice(0, 3)
+    .map(b => `  * ${b.purpose}: Verdict="${b.postMortem.verdict}" | Next="${b.postMortem.nextBoostStrategy}"`);
+  if (lessons.length) {
+    lines.push('- Saved post-boost lessons:', ...lessons);
+  }
+  return lines.join('\n');
+}
+
 function buildBriefSummary(brief, budget) {
   const followers = brief.followerCount !== undefined && String(brief.followerCount).trim() !== ''
     ? `${Number(brief.followerCount).toLocaleString('en-US')} followers`
@@ -96,7 +120,7 @@ function buildBriefSummary(brief, budget) {
     `Age/Gender: ${brief.minAge}-${brief.maxAge}, ${brief.gender}`,
     `Ordering channel: ${brief.orderingChannel}`,
     `Deterministic budget: $${budget.total.toFixed(2)} total / ${budget.duration} days ($${budget.daily.toFixed(2)}/day)`,
-  ].join('\n');
+  ].join('\n') + formatHistoryContext(brief.pageHistory);
 }
 
 export async function handlePlanRequest(request, env, fetchImpl = fetch) {
@@ -231,6 +255,100 @@ export async function handleDailyTipRequest(request, env, fetchImpl = fetch) {
   });
 }
 
+export async function handleAnalyzeBoostRequest(request, env, fetchImpl = fetch) {
+  const body = await readJsonBody(request);
+  const boost = body?.boost;
+  if (!boost || typeof boost !== 'object') {
+    return jsonResponse({ error: 'Boost details are required for post-boost analysis.' }, 400);
+  }
+
+  const spend = Number(boost.spend ?? 0);
+  const results = Number(boost.results ?? 0);
+  const budget = Number(boost.budget ?? 0);
+  const durationDays = Number(boost.durationDays ?? 0);
+  const metrics = calculateAdMetrics({
+    totalBudget: budget,
+    durationDays,
+    spend,
+    clicks: Number(boost.clicks ?? 0),
+    impressions: Number(boost.impressions ?? 0),
+    revenue: Number(boost.revenue ?? 0),
+  });
+  const cpa = results > 0 && spend >= 0 ? Math.round((spend / results) * 100) / 100 : null;
+  const budgetUtilizationPct = budget > 0 ? Math.round((spend / budget) * 100) : 0;
+
+  if (!env.GEMINI_API_KEY) {
+    return jsonResponse(
+      {
+        error: 'GEMINI_API_KEY secret is not configured on this Worker yet.',
+        code: 'MISSING_API_KEY',
+        metrics: { ...metrics, cpa, budgetUtilizationPct },
+      },
+      503,
+    );
+  }
+
+  const strategyModel = selectModelForTask('strategy');
+  const hooksModel = selectModelForTask('captions');
+
+  const boostReport = [
+    `Page name: ${boost.pageName || 'Customer page'}`,
+    `Boost purpose: ${boost.purpose || 'Campaign boost'}`,
+    `Desired action: ${boost.desiredAction || 'Not specified'}`,
+    `Status: ${boost.status || 'Completed'}`,
+    `Planned budget: $${budget.toFixed(2)} over ${durationDays} days ($${metrics.dailyBudget.toFixed(2)}/day)`,
+    `Actual spend: $${spend.toFixed(2)} (${budgetUtilizationPct}% of budget)`,
+    `Total results: ${results}`,
+    `Actual CPA: ${cpa !== null ? `$${cpa}` : 'No results recorded'}`,
+    `Target CPA: ${boost.targetCpa ? `$${boost.targetCpa}` : 'Not set'}`,
+    `CPC: ${metrics.cpc !== null ? `$${metrics.cpc}` : 'N/A'}`,
+    `CPM: ${metrics.cpm !== null ? `$${metrics.cpm}` : 'N/A'}`,
+    `ROAS: ${metrics.roas !== null ? `${metrics.roas}x` : 'N/A'}`,
+  ].join('\n') + formatHistoryContext(body.pageHistory);
+
+  console.log(JSON.stringify({
+    event: 'boost_analysis_start',
+    models: { strategyModel, hooksModel },
+    spend,
+    results,
+  }));
+
+  const [analysis, hooks] = await Promise.all([
+    callGeminiJson({
+      apiKey: env.GEMINI_API_KEY,
+      model: strategyModel,
+      fetchImpl,
+      systemInstruction: 'You are a senior Meta Ads performance analyst. Compare this boost against its target and the customer history so the next boost performs better. Return strict JSON only.',
+      prompt: `${boostReport}\n\nReturn JSON with keys:\n- "performanceGrade": string ("Strong", "Solid", "Needs Improvement", or "Underperformed")\n- "verdict": string (2 concise sentences summarizing how this boost performed vs target and history)\n- "whatWorked": array of 2 to 3 short bullet strings\n- "whatToChange": array of 2 to 3 concrete adjustments for the next boost (targeting, creative, timing, or budget)\n- "nextBoostStrategy": string (2-3 sentences describing the exact improved game plan for this customer's next boost)\n- "suggestedNextTargetCpa": number or null (realistic USD target CPA for the next boost based on actual results)`,
+    }),
+    callGeminiJson({
+      apiKey: env.GEMINI_API_KEY,
+      model: hooksModel,
+      fetchImpl,
+      systemInstruction: 'You are a Meta Ads creative strategist. Return strict JSON only.',
+      prompt: `${boostReport}\n\nReturn JSON with key:\n- "nextHooks": array of 3 short, fresh creative hook ideas to test in this customer's next boost`,
+    }),
+  ]);
+
+  return jsonResponse({
+    ok: true,
+    models: { strategy: strategyModel, hooks: hooksModel },
+    metrics: { ...metrics, cpa, budgetUtilizationPct },
+    postMortem: {
+      analyzedAt: new Date().toISOString(),
+      performanceGrade: analysis.performanceGrade ?? 'Solid',
+      verdict: analysis.verdict ?? '',
+      whatWorked: Array.isArray(analysis.whatWorked) ? analysis.whatWorked : [],
+      whatToChange: Array.isArray(analysis.whatToChange) ? analysis.whatToChange : [],
+      nextBoostStrategy: analysis.nextBoostStrategy ?? '',
+      suggestedNextTargetCpa: Number.isFinite(Number(analysis.suggestedNextTargetCpa)) && Number(analysis.suggestedNextTargetCpa) > 0
+        ? Math.round(Number(analysis.suggestedNextTargetCpa) * 100) / 100
+        : null,
+      nextHooks: Array.isArray(hooks.nextHooks) ? hooks.nextHooks : [],
+    },
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -257,6 +375,11 @@ export default {
       if (url.pathname === '/api/daily-tip') {
         if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
         return await handleDailyTipRequest(request, env);
+      }
+
+      if (url.pathname === '/api/analyze-boost') {
+        if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
+        return await handleAnalyzeBoostRequest(request, env);
       }
 
       if (url.pathname.startsWith('/api/')) {

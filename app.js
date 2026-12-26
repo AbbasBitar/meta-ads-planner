@@ -709,6 +709,15 @@ function initTracker() {
           countdown.className = remaining > 0 && remaining <= ENDING_SOON_MS && status === 'Active' ? 'ending-soon' : ''; card.append(countdown);
           const actions = document.createElement('div'); actions.className = 'boost-actions';
           actions.append(makeButton('Log results', event => openResultsForm(page, campaign, boost, event.currentTarget), `log:${boost.id}`));
+          if (status === 'Completed' || (boost.resultsLog ?? []).length) {
+            const analyzeBtn = document.createElement('button');
+            analyzeBtn.type = 'button';
+            analyzeBtn.className = 'button button-secondary analyze-boost-btn';
+            analyzeBtn.dataset.analyzeBoostId = boost.id;
+            analyzeBtn.dataset.focus = `analyze:${boost.id}`;
+            analyzeBtn.textContent = boost.postMortem ? 'Re-analyze boost ✦' : 'Analyze boost ✦';
+            actions.append(analyzeBtn);
+          }
           actions.append(makeButton('Edit', event => editBoost(page, campaign, boost, event.currentTarget), `edit:${boost.id}`));
           actions.append(makeButton(boost.archived ? 'Restore' : 'Archive', () => {
             const next = cloneState(); findBoost(next, boost.id).boost.archived = !boost.archived;
@@ -718,7 +727,45 @@ function initTracker() {
             if (!window.confirm('Delete this boost?')) return;
             const next = cloneState(); removeBoost(next, boost.id); commit(next, 'Boost deleted.');
           }, `delete:${boost.id}`));
-          card.append(actions); campaignSection.append(card);
+          card.append(actions);
+          if (boost.postMortem) {
+            const pm = boost.postMortem;
+            const box = document.createElement('details');
+            box.className = 'post-mortem-card';
+            box.open = true;
+            const summaryEl = document.createElement('summary');
+            const targetBit = pm.suggestedNextTargetCpa ? ` · Next target CPA ${money.format(pm.suggestedNextTargetCpa)}` : '';
+            summaryEl.textContent = `Post-boost analysis · ${pm.performanceGrade || 'Analyzed'}${targetBit}`;
+            box.append(summaryEl);
+            const body = document.createElement('div');
+            body.className = 'post-mortem-body';
+            if (pm.verdict) { const v = document.createElement('p'); v.className = 'post-mortem-verdict'; v.textContent = pm.verdict; body.append(v); }
+            if (pm.whatWorked?.length) {
+              const h = document.createElement('strong'); h.textContent = 'What worked:'; body.append(h);
+              const ul = document.createElement('ul');
+              for (const item of pm.whatWorked) { const li = document.createElement('li'); li.textContent = item; ul.append(li); }
+              body.append(ul);
+            }
+            if (pm.whatToChange?.length) {
+              const h = document.createElement('strong'); h.textContent = 'Improve next time:'; body.append(h);
+              const ul = document.createElement('ul');
+              for (const item of pm.whatToChange) { const li = document.createElement('li'); li.textContent = item; ul.append(li); }
+              body.append(ul);
+            }
+            if (pm.nextBoostStrategy) {
+              const h = document.createElement('strong'); h.textContent = 'Next boost plan:'; body.append(h);
+              const p = document.createElement('p'); p.textContent = pm.nextBoostStrategy; body.append(p);
+            }
+            if (pm.nextHooks?.length) {
+              const h = document.createElement('strong'); h.textContent = 'Next creative hooks to test:'; body.append(h);
+              const ul = document.createElement('ul');
+              for (const item of pm.nextHooks) { const li = document.createElement('li'); li.textContent = item; ul.append(li); }
+              body.append(ul);
+            }
+            box.append(body);
+            card.append(box);
+          }
+          campaignSection.append(card);
         }
         section.append(campaignSection);
       }
@@ -913,6 +960,9 @@ function initTracker() {
   window.addEventListener('storage', event => {
     if (event.key !== STORAGE_KEY && event.key !== null) return;
     if (storage && event.storageArea && event.storageArea !== storage) return;
+    syncFromStorage();
+  });
+  window.addEventListener('meta-ads:tracker-updated', () => {
     syncFromStorage();
   });
   let refreshTimer = null;

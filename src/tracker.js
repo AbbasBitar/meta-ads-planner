@@ -64,6 +64,25 @@ function validateResultsLog(log) {
   }
 }
 
+function validatePostMortem(pm) {
+  if (!record(pm)) throw new Error('Backup contains an invalid post-boost analysis.');
+  onlyKeys(pm, ['analyzedAt', 'verdict', 'performanceGrade', 'whatWorked', 'whatToChange', 'nextBoostStrategy', 'suggestedNextTargetCpa', 'nextHooks'], 'post-boost analysis');
+  if (pm.analyzedAt !== undefined) parseInstant(pm.analyzedAt);
+  if (pm.verdict !== undefined) boundedString(pm.verdict, 'analysis verdict', 600, false);
+  if (pm.performanceGrade !== undefined) boundedString(pm.performanceGrade, 'performance grade', 40, false);
+  if (pm.nextBoostStrategy !== undefined) boundedString(pm.nextBoostStrategy, 'next boost strategy', 1200, false);
+  if (pm.suggestedNextTargetCpa !== undefined && pm.suggestedNextTargetCpa !== null && (typeof pm.suggestedNextTargetCpa !== 'number' || !Number.isFinite(pm.suggestedNextTargetCpa) || pm.suggestedNextTargetCpa <= 0)) {
+    throw new Error('Backup contains an invalid suggested target CPA.');
+  }
+  for (const listKey of ['whatWorked', 'whatToChange', 'nextHooks']) {
+    if (pm[listKey] !== undefined) {
+      if (!Array.isArray(pm[listKey]) || pm[listKey].length > 20 || pm[listKey].some(item => typeof item !== 'string' || item.length > 400)) {
+        throw new Error(`Backup contains an invalid ${listKey} list.`);
+      }
+    }
+  }
+}
+
 export function localInputToIso(value) {
   const date = new Date(value);
   if (!value || !Number.isFinite(date.getTime())) throw new Error('Enter a valid start date and time.');
@@ -153,7 +172,7 @@ export function validateState(state) {
       if (boostCount > 10000) throw new Error('Backup contains too many boosts.');
       for (const boost of campaign.boosts) {
         if (!record(boost)) throw new Error('Backup contains an invalid boost.');
-        onlyKeys(boost, ['id', 'postUrl', 'goal', 'budget', 'durationDays', 'startAt', 'endAt', 'status', 'archived', 'createdAt', 'purpose', 'desiredAction', 'targetCpa', 'resultsLog'], 'boost');
+        onlyKeys(boost, ['id', 'postUrl', 'goal', 'budget', 'durationDays', 'startAt', 'endAt', 'status', 'archived', 'createdAt', 'purpose', 'desiredAction', 'targetCpa', 'resultsLog', 'postMortem'], 'boost');
         addId(boost.id, 'boost');
         if (typeof boost.budget !== 'number' || !Number.isFinite(boost.budget) || boost.budget <= 0 || !Number.isInteger(boost.durationDays) || boost.durationDays < 1) throw new Error('Backup contains an invalid budget or duration.');
         if (!BOOST_STATUSES.includes(boost.status) || typeof boost.archived !== 'boolean') throw new Error('Backup contains an invalid boost status.');
@@ -165,6 +184,7 @@ export function validateState(state) {
         if (boost.desiredAction !== undefined && !BOOST_ACTIONS.includes(boost.desiredAction)) throw new Error('Backup contains an invalid boost desired action.');
         if (boost.targetCpa !== undefined && (typeof boost.targetCpa !== 'number' || !Number.isFinite(boost.targetCpa) || boost.targetCpa <= 0 || boost.targetCpa > 100_000)) throw new Error('Backup contains an invalid target cost per result.');
         if (boost.resultsLog !== undefined) validateResultsLog(boost.resultsLog);
+        if (boost.postMortem !== undefined) validatePostMortem(boost.postMortem);
         const expected = calculateEndDate(boost.startAt, boost.durationDays);
         if (parseInstant(boost.endAt) !== parseInstant(expected)) throw new Error('Backup contains an invalid end date.');
       }
@@ -674,4 +694,94 @@ export function exportResultsCsv(state) {
   rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[2].localeCompare(b[2])));
   const lines = [header, ...rows].map(row => row.map(csvCell).join(','));
   return lines.join(String.fromCharCode(13, 10)) + String.fromCharCode(13, 10);
+}
+
+export function saveBoostPostMortem(state, boostId, postMortem) {
+  const found = findBoost(state, boostId);
+  if (!found) throw new Error('Selected boost no longer exists.');
+  const normalized = {
+    analyzedAt: postMortem.analyzedAt || new Date().toISOString(),
+    verdict: String(postMortem.verdict ?? '').slice(0, 600),
+    performanceGrade: String(postMortem.performanceGrade ?? '').slice(0, 40),
+    whatWorked: Array.isArray(postMortem.whatWorked) ? postMortem.whatWorked.slice(0, 10).map(s => String(s).slice(0, 400)) : [],
+    whatToChange: Array.isArray(postMortem.whatToChange) ? postMortem.whatToChange.slice(0, 10).map(s => String(s).slice(0, 400)) : [],
+    nextBoostStrategy: String(postMortem.nextBoostStrategy ?? '').slice(0, 1200),
+    suggestedNextTargetCpa: Number.isFinite(Number(postMortem.suggestedNextTargetCpa)) && Number(postMortem.suggestedNextTargetCpa) > 0
+      ? Math.round(Number(postMortem.suggestedNextTargetCpa) * 100) / 100
+      : null,
+    nextHooks: Array.isArray(postMortem.nextHooks) ? postMortem.nextHooks.slice(0, 6).map(s => String(s).slice(0, 400)) : [],
+  };
+  validatePostMortem(normalized);
+  found.boost.postMortem = normalized;
+  return normalized;
+}
+
+export function pageHistorySummary(state, { pageUrl = '', pageName = '' } = {}, now = Date.now()) {
+  const key = pageUrl ? pageKey(pageUrl) : '';
+  const nameKey = pageName.trim().toLocaleLowerCase();
+  const page = state.pages.find(item =>
+    (key && pageKey(item.pageUrl) === key) ||
+    (nameKey && item.pageName.trim().toLocaleLowerCase() === nameKey)
+  );
+  if (!page) return null;
+
+  let totalSpend = 0, totalResults = 0, totalClicks = 0, totalImpressions = 0, totalRevenue = 0;
+  let completedBoosts = 0;
+  let best = null, worst = null;
+  const recentBoosts = [];
+
+  for (const campaign of page.campaigns) {
+    for (const boost of campaign.boosts) {
+      const status = scheduleStatus(boost, now);
+      if (status === 'Completed') completedBoosts++;
+      const perf = boostPerformance(boost, now);
+      totalSpend += perf.spendToDate;
+      totalResults += perf.resultsToDate;
+      totalClicks += perf.clicksToDate;
+      totalImpressions += perf.impressionsToDate;
+      totalRevenue += perf.revenueToDate;
+
+      const summary = {
+        boostId: boost.id,
+        purpose: boost.purpose || boost.goal || campaign.name,
+        desiredAction: boost.desiredAction || '',
+        status,
+        budget: boost.budget,
+        durationDays: boost.durationDays,
+        startAt: boost.startAt,
+        spend: Math.round(perf.spendToDate * 100) / 100,
+        results: perf.resultsToDate,
+        cpa: perf.actualCpa !== null ? Math.round(perf.actualCpa * 100) / 100 : null,
+        cpc: perf.cpc,
+        cpm: perf.cpm,
+        roas: perf.roas,
+        targetCpa: perf.targetCpa,
+        postMortem: boost.postMortem ?? null,
+      };
+      recentBoosts.push(summary);
+      if (summary.cpa !== null) {
+        if (!best || summary.cpa < best.cpa) best = { purpose: summary.purpose, cpa: summary.cpa, results: summary.results, desiredAction: summary.desiredAction };
+        if (!worst || summary.cpa > worst.cpa) worst = { purpose: summary.purpose, cpa: summary.cpa, results: summary.results, desiredAction: summary.desiredAction };
+      }
+    }
+  }
+
+  recentBoosts.sort((a, b) => (a.startAt > b.startAt ? -1 : 1));
+  return {
+    pageName: page.pageName,
+    pageUrl: page.pageUrl,
+    totalBoosts: recentBoosts.length,
+    completedBoosts,
+    totals: {
+      spend: Math.round(totalSpend * 100) / 100,
+      results: totalResults,
+      avgCpa: totalResults > 0 ? Math.round((totalSpend / totalResults) * 100) / 100 : null,
+      avgCpc: calculateCPC(totalSpend, totalClicks),
+      avgCpm: calculateCPM(totalSpend, totalImpressions),
+      avgRoas: totalRevenue > 0 ? calculateROAS(totalRevenue, totalSpend) : null,
+    },
+    best,
+    worst,
+    recentBoosts: recentBoosts.slice(0, 8),
+  };
 }

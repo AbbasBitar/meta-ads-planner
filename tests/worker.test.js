@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker, { handleDailyTipRequest, handlePlanRequest } from '../worker/index.js';
+import worker, { handleAnalyzeBoostRequest, handleDailyTipRequest, handlePlanRequest } from '../worker/index.js';
+import {
+  createTrackerState,
+  logBoostResults,
+  pageHistorySummary,
+  saveBoostPostMortem,
+  upsertTrackedBoost,
+  validateState,
+} from '../src/tracker.js';
 
 const validBrief = {
   creationMethod: 'Instagram Boost',
@@ -165,4 +173,103 @@ test('Worker enforces Cloudflare Access headers on /api/* when ALLOWED_ACCESS_EM
     },
   }), env);
   assert.equal(ok.status, 200);
+});
+
+test('POST /api/analyze-boost computes final metrics, routes to gemini-4-carbon & gemini-helium, and persists in pageHistorySummary', async () => {
+  const state = createTrackerState();
+  const boost = upsertTrackedBoost(state, {
+    pageName: 'Cedar & Stone',
+    createdAt: '2026-12-10T10:00:00.000Z',
+    startAt: '2026-12-10T12:00:00.000Z',
+    durationDays: 5,
+    budget: 100,
+    targetCpa: 5,
+    purpose: 'Holiday gift boxes',
+    desiredAction: 'Message you',
+  });
+  logBoostResults(state, boost.id, {
+    date: '2026-12-12',
+    spend: 90,
+    results: 15,
+    impressions: 18000,
+    clicks: 300,
+    revenue: 450,
+  });
+
+  const calledModels = [];
+  const fakeFetch = async (url) => {
+    const model = decodeURIComponent(/\/models\/([^:]+):generateContent/.exec(url)[1]);
+    calledModels.push(model);
+    if (model === 'gemini-4-carbon') {
+      return new Response(JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                performanceGrade: 'Strong',
+                verdict: 'Delivered 15 results at $6.00 CPA with 5x ROAS.',
+                whatWorked: ['Strong click-through at $0.30 CPC'],
+                whatToChange: ['Tighten DM reply script to bring CPA under $5.00'],
+                nextBoostStrategy: 'Re-run on Friday–Sunday evenings with a faster DM offer.',
+                suggestedNextTargetCpa: 4.5,
+              }),
+            }],
+          },
+        }],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({ nextHooks: ['Fresh batch drops Friday at 6 PM'] }),
+          }],
+        },
+      }],
+    }), { status: 200 });
+  };
+
+  const historyBefore = pageHistorySummary(state, { pageName: 'Cedar & Stone' }, Date.parse('2026-12-20T12:00:00.000Z'));
+  const res = await handleAnalyzeBoostRequest(
+    new Request('https://ads-planner.teckhub.net/api/analyze-boost', {
+      method: 'POST',
+      body: JSON.stringify({
+        boost: {
+          pageName: 'Cedar & Stone',
+          purpose: 'Holiday gift boxes',
+          desiredAction: 'Message you',
+          status: 'Completed',
+          budget: 100,
+          durationDays: 5,
+          targetCpa: 5,
+          spend: 90,
+          results: 15,
+          impressions: 18000,
+          clicks: 300,
+          revenue: 450,
+        },
+        pageHistory: historyBefore,
+      }),
+    }),
+    { GEMINI_API_KEY: 'test-key' },
+    fakeFetch,
+  );
+
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.deepEqual(calledModels.sort(), ['gemini-4-carbon', 'gemini-helium']);
+  assert.equal(json.metrics.cpa, 6);
+  assert.equal(json.metrics.cpc, 0.3);
+  assert.equal(json.metrics.cpm, 5);
+  assert.equal(json.metrics.roas, 5);
+  assert.equal(json.postMortem.performanceGrade, 'Strong');
+  assert.equal(json.postMortem.suggestedNextTargetCpa, 4.5);
+
+  saveBoostPostMortem(state, boost.id, json.postMortem);
+  assert.doesNotThrow(() => validateState(state));
+  const historyAfter = pageHistorySummary(state, { pageName: 'Cedar & Stone' }, Date.parse('2026-12-20T12:00:00.000Z'));
+  assert.equal(historyAfter.totalBoosts, 1);
+  assert.equal(historyAfter.completedBoosts, 1);
+  assert.equal(historyAfter.totals.avgCpa, 6);
+  assert.equal(historyAfter.recentBoosts[0].postMortem.performanceGrade, 'Strong');
 });

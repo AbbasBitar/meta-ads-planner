@@ -1,4 +1,13 @@
 import { validateCampaign } from './intake.js';
+import {
+  boostPerformance,
+  findBoost,
+  loadTracker,
+  pageHistorySummary,
+  saveBoostPostMortem,
+  saveTracker,
+  scheduleStatus,
+} from './tracker.js';
 
 function readBrief(form) {
   const data = Object.fromEntries(new FormData(form).entries());
@@ -16,11 +25,23 @@ function el(tag, className, text) {
   return node;
 }
 
-function renderAiPlan(container, data) {
+function getLocalPageHistory(brief) {
+  try {
+    const state = loadTracker(window.localStorage);
+    return pageHistorySummary(state, { pageUrl: brief.pageUrl, pageName: brief.pageName });
+  } catch {
+    return null;
+  }
+}
+
+function renderAiPlan(container, data, pageHistory) {
   container.replaceChildren();
   const { plan, metrics, topology } = data;
 
-  const meta = el('p', 'ai-meta', `Daily budget: $${Number(metrics.dailyBudget).toFixed(2)}/day · Models: ${topology.mainEngine}, ${topology.advancedStrategy}, ${topology.quickSuggestions}`);
+  const historyNote = pageHistory?.totalBoosts
+    ? ` · Learned from ${pageHistory.totalBoosts} past boost${pageHistory.totalBoosts === 1 ? '' : 's'} for ${pageHistory.pageName}`
+    : '';
+  const meta = el('p', 'ai-meta', `Daily budget: $${Number(metrics.dailyBudget).toFixed(2)}/day · Models: ${topology.mainEngine}, ${topology.advancedStrategy}, ${topology.quickSuggestions}${historyNote}`);
   container.append(meta);
 
   const grid = el('div', 'ai-card-grid');
@@ -115,49 +136,120 @@ function initAiClient() {
   const panel = document.querySelector('#ai-plan-panel');
   const status = document.querySelector('#ai-plan-status');
   const content = document.querySelector('#ai-plan-content');
-  if (!form || !trigger || !panel || !status || !content) return;
 
-  trigger.addEventListener('click', async () => {
-    const brief = readBrief(form);
-    const problems = validateCampaign(brief);
-    if (problems.length) {
-      form.requestSubmit?.();
-      return;
-    }
-
-    panel.hidden = false;
-    content.replaceChildren();
-    trigger.disabled = true;
-    status.className = 'ai-status';
-    status.textContent = 'Generating strategy with Gemini (gemini-4-neon, gemini-4-carbon, gemini-helium)...';
-    panel.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-
-    try {
-      const response = await fetch('/api/plan', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(brief),
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        status.className = 'ai-status is-error';
-        if (payload.code === 'MISSING_API_KEY') {
-          status.textContent = 'Cloudflare Worker is connected, but GEMINI_API_KEY is not set yet. Set the Worker secret to enable live AI generation, or use Prompt for AI.';
-        } else {
-          status.textContent = payload.error || 'Could not reach /api/plan. Run via Cloudflare Workers or use Prompt for AI.';
-        }
+  if (form && trigger && panel && status && content) {
+    trigger.addEventListener('click', async () => {
+      const brief = readBrief(form);
+      const problems = validateCampaign(brief);
+      if (problems.length) {
+        form.requestSubmit?.();
         return;
       }
-      status.className = 'ai-status is-ready';
-      status.textContent = 'AI boost plan ready.';
-      renderAiPlan(content, payload);
-    } catch {
-      status.className = 'ai-status is-error';
-      status.textContent = 'AI API is not reachable in static preview mode. Deploy or run with Wrangler (`npx wrangler dev`) to use live Gemini generation, or use Prompt for AI.';
-    } finally {
-      trigger.disabled = false;
-    }
-  });
+
+      const pageHistory = getLocalPageHistory(brief);
+      panel.hidden = false;
+      content.replaceChildren();
+      trigger.disabled = true;
+      status.className = 'ai-status';
+      status.textContent = pageHistory?.totalBoosts
+        ? `Analyzing ${pageHistory.totalBoosts} past boost${pageHistory.totalBoosts === 1 ? '' : 's'} for ${pageHistory.pageName} and generating an improved strategy...`
+        : 'Generating strategy with Gemini (gemini-4-neon, gemini-4-carbon, gemini-helium)...';
+      panel.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+
+      try {
+        const response = await fetch('/api/plan', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ...brief, pageHistory }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          status.className = 'ai-status is-error';
+          if (payload.code === 'MISSING_API_KEY') {
+            status.textContent = 'Cloudflare Worker is connected, but GEMINI_API_KEY is not set yet. Set the Worker secret to enable live AI generation, or use Prompt for AI.';
+          } else {
+            status.textContent = payload.error || 'Could not reach /api/plan. Run via Cloudflare Workers or use Prompt for AI.';
+          }
+          return;
+        }
+        status.className = 'ai-status is-ready';
+        status.textContent = pageHistory?.totalBoosts
+          ? `AI boost plan ready — optimized using ${pageHistory.totalBoosts} past boost${pageHistory.totalBoosts === 1 ? '' : 's'}.`
+          : 'AI boost plan ready.';
+        renderAiPlan(content, payload, pageHistory);
+      } catch {
+        status.className = 'ai-status is-error';
+        status.textContent = 'AI API is not reachable in static preview mode. Open your live site or use Prompt for AI.';
+      } finally {
+        trigger.disabled = false;
+      }
+    });
+  }
+
+  const trackerGroups = document.querySelector('#tracker-groups');
+  const trackerMessage = document.querySelector('#tracker-message');
+  if (trackerGroups) {
+    trackerGroups.addEventListener('click', async event => {
+      const btn = event.target?.closest?.('[data-analyze-boost-id]');
+      if (!btn) return;
+      const boostId = btn.dataset.analyzeBoostId;
+      if (!boostId) return;
+
+      const originalLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Analyzing...';
+
+      try {
+        const state = loadTracker(window.localStorage);
+        const found = findBoost(state, boostId);
+        if (!found) throw new Error('Selected boost no longer exists.');
+        const perf = boostPerformance(found.boost);
+        const pageHistory = pageHistorySummary(state, { pageUrl: found.page.pageUrl, pageName: found.page.pageName });
+
+        const response = await fetch('/api/analyze-boost', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            boost: {
+              pageName: found.page.pageName,
+              purpose: found.boost.purpose || found.boost.goal || found.campaign.name,
+              desiredAction: found.boost.desiredAction || '',
+              status: scheduleStatus(found.boost),
+              budget: found.boost.budget,
+              durationDays: found.boost.durationDays,
+              targetCpa: found.boost.targetCpa ?? null,
+              spend: perf.spendToDate,
+              results: perf.resultsToDate,
+              impressions: perf.impressionsToDate,
+              clicks: perf.clicksToDate,
+              revenue: perf.revenueToDate,
+            },
+            pageHistory,
+          }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(payload.error || 'Could not analyze boost.');
+        }
+
+        saveBoostPostMortem(state, boostId, payload.postMortem);
+        saveTracker(window.localStorage, state);
+        window.dispatchEvent(new Event('meta-ads:tracker-updated'));
+        if (trackerMessage) {
+          trackerMessage.className = 'tracker-message';
+          trackerMessage.textContent = 'Post-boost analysis saved. Future AI plans for this page will automatically learn from these results.';
+        }
+      } catch (error) {
+        if (trackerMessage) {
+          trackerMessage.className = 'tracker-message tracker-message--error';
+          trackerMessage.textContent = error.message || 'Could not analyze boost.';
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = originalLabel;
+      }
+    });
+  }
 }
 
 initAiClient();
