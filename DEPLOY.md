@@ -13,6 +13,13 @@ The build output is `dist/`. GitHub Actions runs the tests and build on changes 
 
 Any static host works. Serve the contents of `dist/` with the root route pointing at `dist/index.html`. No environment variables, bindings, or build step are required on the host.
 
+## Phase 2: Isolated Cloudflare Worker (`meta-ads-planner-api`)
+
+`wrangler.jsonc` deploys an isolated Worker (`meta-ads-planner-api`) that serves the static `dist/` frontend alongside `/api/health`, `/api/plan`, and `/api/daily-tip` using the 3-model Gemini topology (`gemini-4-neon`, `gemini-4-carbon`, `gemini-helium`).
+
+- Build command: `npm run build`
+- Required secret: `GEMINI_API_KEY` (stored as an encrypted Worker secret on `meta-ads-planner-api`; never committed to git).
+
 ## Legacy Cloudflare resources
 
 The repository previously contained a Cloudflare Worker with Pages Functions, KV namespaces, Durable Objects, and secrets. All of that code and local configuration was removed from the repository in November 2026; the app no longer uses any of it.
