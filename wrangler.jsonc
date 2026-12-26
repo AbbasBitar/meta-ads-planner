@@ -3,6 +3,16 @@
   "name": "meta-ads-planner-api",
   "main": "worker/index.js",
   "compatibility_date": "2026-12-26",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "ads-planner.teckhub.net",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "ALLOWED_ACCESS_EMAIL": "abbasbitar68@gmail.com"
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",

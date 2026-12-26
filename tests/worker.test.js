@@ -143,3 +143,26 @@ test('POST /api/daily-tip computes deterministic CPC, CPM, ROAS and routes to ge
   assert.equal(json.metrics.cpa, 4);
   assert.equal(json.decision, 'Keep');
 });
+
+test('Worker enforces Cloudflare Access headers on /api/* when ALLOWED_ACCESS_EMAIL is set', async () => {
+  const env = { ALLOWED_ACCESS_EMAIL: 'abbasbitar68@gmail.com', GEMINI_API_KEY: 'test-key' };
+
+  const unauth = await worker.fetch(new Request('https://ads-planner.teckhub.net/api/health'), env);
+  assert.equal(unauth.status, 401);
+
+  const wrongUser = await worker.fetch(new Request('https://ads-planner.teckhub.net/api/health', {
+    headers: {
+      'cf-access-authenticated-user-email': 'other@example.com',
+      'cf-access-jwt-assertion': 'jwt-token',
+    },
+  }), env);
+  assert.equal(wrongUser.status, 401);
+
+  const ok = await worker.fetch(new Request('https://ads-planner.teckhub.net/api/health', {
+    headers: {
+      'cf-access-authenticated-user-email': 'abbasbitar68@gmail.com',
+      'cf-access-jwt-assertion': 'jwt-token',
+    },
+  }), env);
+  assert.equal(ok.status, 200);
+});

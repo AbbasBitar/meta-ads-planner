@@ -18,6 +18,17 @@ function jsonResponse(payload, status = 200) {
   });
 }
 
+export function checkCloudflareAccess(request, env) {
+  const allowedEmail = String(env.ALLOWED_ACCESS_EMAIL ?? '').trim().toLowerCase();
+  if (!allowedEmail) return null;
+  const email = String(request.headers.get('cf-access-authenticated-user-email') ?? '').trim().toLowerCase();
+  const jwt = String(request.headers.get('cf-access-jwt-assertion') ?? '').trim();
+  if (!jwt || !email || email !== allowedEmail) {
+    return jsonResponse({ error: 'Unauthorized. Cloudflare Access verification is required.' }, 401);
+  }
+  return null;
+}
+
 async function readJsonBody(request) {
   const contentLength = Number(request.headers.get('content-length') ?? 0);
   if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
@@ -224,6 +235,11 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     try {
+      if (url.pathname.startsWith('/api/')) {
+        const denied = checkCloudflareAccess(request, env);
+        if (denied) return denied;
+      }
+
       if (url.pathname === '/api/health' && request.method === 'GET') {
         return jsonResponse({
           ok: true,
