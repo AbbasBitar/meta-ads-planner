@@ -24,7 +24,7 @@
     root.dataset.theme = theme;
 
     const themeMeta = document.querySelector('meta[name="theme-color"]');
-    if (themeMeta) themeMeta.content = isDark ? '#101813' : '#f6f7f4';
+    if (themeMeta) themeMeta.content = isDark ? '#0b0f19' : '#f8fafc';
 
     const toggle = document.getElementById('theme-toggle');
     if (!toggle) return;

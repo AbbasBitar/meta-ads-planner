@@ -7,7 +7,7 @@ test('build contains only the usable v2 frontend assets', () => {
     assert.ok(existsSync(path), `Missing ${path}`);
   }
   assert.deepEqual(readdirSync('dist').sort(), ['app.js', 'index.html', 'src', 'styles.css', 'theme.js']);
-  assert.deepEqual(readdirSync('dist/src').sort(), ['intake.js', 'tracker.js']);
+  assert.deepEqual(readdirSync('dist/src').sort(), ['intake.js', 'topology.js', 'tracker.js']);
   const html = readFileSync('dist/index.html', 'utf8');
   assert.match(html, /campaign-form/);
   assert.match(html, /data-ui-revision="dark-mode-v1"/);

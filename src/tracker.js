@@ -1,3 +1,5 @@
+import { calculateCPC, calculateCPM, calculateROAS } from './topology.js';
+
 export const STORAGE_KEY = 'meta-ads-planner.tracker.v1';
 export const DAY_MS = 86400000;
 export const ENDING_SOON_MS = DAY_MS;
@@ -50,12 +52,15 @@ function validateResultsLog(log) {
   const dates = new Set();
   for (const entry of log) {
     if (!record(entry)) throw new Error('Backup contains an invalid results entry.');
-    onlyKeys(entry, ['date', 'spend', 'results'], 'results entry');
+    onlyKeys(entry, ['date', 'spend', 'results', 'impressions', 'clicks', 'revenue'], 'results entry');
     if (!isValidResultDate(entry.date)) throw new Error('Backup contains an invalid results date.');
     if (dates.has(entry.date)) throw new Error('Backup contains duplicate results dates.');
     dates.add(entry.date);
     if (typeof entry.spend !== 'number' || !Number.isFinite(entry.spend) || entry.spend < 0 || entry.spend > 1_000_000) throw new Error('Backup contains an invalid results spend.');
     if (!Number.isInteger(entry.results) || entry.results < 0 || entry.results > 1_000_000) throw new Error('Backup contains an invalid results count.');
+    if (entry.impressions !== undefined && (!Number.isInteger(entry.impressions) || entry.impressions < 0 || entry.impressions > 1_000_000_000)) throw new Error('Backup contains an invalid impressions count.');
+    if (entry.clicks !== undefined && (!Number.isInteger(entry.clicks) || entry.clicks < 0 || entry.clicks > 100_000_000)) throw new Error('Backup contains an invalid clicks count.');
+    if (entry.revenue !== undefined && (typeof entry.revenue !== 'number' || !Number.isFinite(entry.revenue) || entry.revenue < 0 || entry.revenue > 100_000_000)) throw new Error('Backup contains an invalid revenue amount.');
   }
 }
 
@@ -482,6 +487,21 @@ export function logBoostResults(state, boostId, entry) {
   if (spend === 0 && results === 0) throw new Error('Enter spend, results, or both.');
   const log = [...(found.boost.resultsLog ?? [])];
   const record = { date: entry.date, spend, results };
+  if (entry.impressions !== undefined && String(entry.impressions).trim() !== '') {
+    const impressions = Number(entry.impressions);
+    if (!Number.isInteger(impressions) || impressions < 0 || impressions > 1_000_000_000) throw new Error('Impressions must be a whole number of 0 or more.');
+    record.impressions = impressions;
+  }
+  if (entry.clicks !== undefined && String(entry.clicks).trim() !== '') {
+    const clicks = Number(entry.clicks);
+    if (!Number.isInteger(clicks) || clicks < 0 || clicks > 100_000_000) throw new Error('Clicks must be a whole number of 0 or more.');
+    record.clicks = clicks;
+  }
+  if (entry.revenue !== undefined && String(entry.revenue).trim() !== '') {
+    const revenue = Number(entry.revenue);
+    if (!Number.isFinite(revenue) || revenue < 0 || revenue > 100_000_000) throw new Error('Revenue must be a number of 0 or more.');
+    record.revenue = revenue;
+  }
   const index = log.findIndex(item => item.date === entry.date);
   if (index >= 0) log[index] = record;
   else {
@@ -497,9 +517,16 @@ export function boostPerformance(boost, now = Date.now()) {
   const log = Array.isArray(boost.resultsLog) ? boost.resultsLog : [];
   const spendToDate = log.reduce((sum, entry) => sum + entry.spend, 0);
   const resultsToDate = log.reduce((sum, entry) => sum + entry.results, 0);
+  const impressionsToDate = log.reduce((sum, entry) => sum + (entry.impressions ?? 0), 0);
+  const clicksToDate = log.reduce((sum, entry) => sum + (entry.clicks ?? 0), 0);
+  const revenueToDate = log.reduce((sum, entry) => sum + (entry.revenue ?? 0), 0);
   const actualCpa = resultsToDate > 0 ? spendToDate / resultsToDate : null;
+  const cpc = calculateCPC(spendToDate, clicksToDate);
+  const cpm = calculateCPM(spendToDate, impressionsToDate);
+  const roas = revenueToDate > 0 ? calculateROAS(revenueToDate, spendToDate) : null;
   const plannedDaily = boost.budget / boost.durationDays;
   const daysElapsed = Math.max(0, Math.min(boost.durationDays, (now - parseInstant(boost.startAt)) / DAY_MS));
+  const currentDay = Math.max(1, Math.min(boost.durationDays, Math.ceil(daysElapsed || 0.001)));
   const expectedSpend = plannedDaily * daysElapsed;
   const pacing = expectedSpend > 0 ? spendToDate / expectedSpend : null;
   const pacingStatus = pacing === null ? 'unknown' : pacing < 0.8 ? 'under' : pacing > 1.2 ? 'over' : 'ok';
@@ -511,7 +538,38 @@ export function boostPerformance(boost, now = Date.now()) {
       else signal = spendToDate >= targetCpa * 2 ? 'over-target' : spendToDate >= targetCpa ? 'watch' : 'on-track';
     } else signal = 'no-target';
   }
-  return { spendToDate, resultsToDate, actualCpa, plannedDaily, daysElapsed, expectedSpend, pacing, pacingStatus, targetCpa, signal };
+  let dailyStep = `Day ${currentDay} of ${boost.durationDays}: Log today's Meta spend and results to track pacing.`;
+  if (signal === 'over-target') {
+    dailyStep = `Day ${currentDay} of ${boost.durationDays}: Cost is well above target — pause or refresh the creative/hook before spending more.`;
+  } else if (signal === 'watch') {
+    dailyStep = `Day ${currentDay} of ${boost.durationDays}: Slightly above target — check DM/landing response speed and monitor for 24h.`;
+  } else if (signal === 'on-track') {
+    dailyStep = currentDay <= 1
+      ? `Day ${currentDay} of ${boost.durationDays}: Learning phase is on track — avoid editing audience or budget today.`
+      : `Day ${currentDay} of ${boost.durationDays}: On target — keep running and reply quickly to incoming leads.`;
+  } else if (signal === 'no-target') {
+    dailyStep = `Day ${currentDay} of ${boost.durationDays}: Delivery logged — set a target cost per result to unlock automated keep/watch/pause alerts.`;
+  }
+  return {
+    spendToDate,
+    resultsToDate,
+    impressionsToDate,
+    clicksToDate,
+    revenueToDate,
+    actualCpa,
+    cpc,
+    cpm,
+    roas,
+    plannedDaily,
+    daysElapsed,
+    currentDay,
+    expectedSpend,
+    pacing,
+    pacingStatus,
+    targetCpa,
+    signal,
+    dailyStep
+  };
 }
 
 export function dailyChecklist(state, now = Date.now()) {

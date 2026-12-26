@@ -421,7 +421,14 @@ function initTracker() {
     const data = Object.fromEntries(new FormData(resultsForm).entries());
     try {
       const next = cloneState();
-      logBoostResults(next, resultsContext.boostId, { date: data.date, spend: data.spend, results: data.results });
+      logBoostResults(next, resultsContext.boostId, {
+        date: data.date,
+        spend: data.spend,
+        results: data.results,
+        impressions: data.impressions,
+        clicks: data.clicks,
+        revenue: data.revenue
+      });
       if (commit(next, 'Results logged.')) closeResultsForm(true);
     } catch (error) {
       resultsError.textContent = error.message;
@@ -532,6 +539,27 @@ function initTracker() {
     const visibleBoosts = filtered.flatMap(page => page.campaigns.flatMap(campaign => campaign.boosts));
     const visibleBudget = visibleBoosts.reduce((sum, boost) => sum + (!boost.archived && scheduleStatus(boost, clock) !== 'Cancelled' ? boost.budget : 0), 0);
     document.querySelector('#tracker-summary').textContent = `${visibleBoosts.length} visible boost${visibleBoosts.length === 1 ? '' : 's'} · Visible planned budget: ${money.format(visibleBudget)}`;
+    const kpiStrip = document.querySelector('#tracker-kpis');
+    if (kpiStrip) {
+      let totalSpend = 0, totalResults = 0, totalClicks = 0, totalImpressions = 0, totalRevenue = 0;
+      for (const boost of visibleBoosts) {
+        const p = boostPerformance(boost, clock);
+        totalSpend += p.spendToDate;
+        totalResults += p.resultsToDate;
+        totalClicks += p.clicksToDate;
+        totalImpressions += p.impressionsToDate;
+        totalRevenue += p.revenueToDate;
+      }
+      kpiStrip.hidden = totalSpend === 0 && totalResults === 0;
+      if (!kpiStrip.hidden) {
+        document.querySelector('#kpi-spend').textContent = money.format(totalSpend);
+        document.querySelector('#kpi-cpa').textContent = totalResults > 0 ? money.format(totalSpend / totalResults) : '—';
+        const cpcText = totalClicks > 0 ? money.format(totalSpend / totalClicks) : '—';
+        const cpmText = totalImpressions > 0 ? money.format((totalSpend / totalImpressions) * 1000) : '—';
+        document.querySelector('#kpi-cpc-cpm').textContent = `${cpcText} / ${cpmText}`;
+        document.querySelector('#kpi-roas').textContent = totalRevenue > 0 && totalSpend > 0 ? `${(totalRevenue / totalSpend).toFixed(2)}x` : '—';
+      }
+    }
     const dailyCheck = document.querySelector('#daily-check');
     const dailyList = document.querySelector('#daily-check-list');
     const dailyRows = dailyChecklist(state, clock);
@@ -560,13 +588,16 @@ function initTracker() {
       const pieces = [`Spent ${money.format(perf.spendToDate)} of ${money.format(row.budget)} planned`, `${perf.resultsToDate} result${perf.resultsToDate === 1 ? '' : 's'}`];
       if (perf.actualCpa !== null) pieces.push(`cost per result ${money.format(perf.actualCpa)}`);
       else if (perf.spendToDate > 0) pieces.push('no results yet');
+      if (perf.cpc !== null) pieces.push(`CPC ${money.format(perf.cpc)}`);
+      if (perf.cpm !== null) pieces.push(`CPM ${money.format(perf.cpm)}`);
+      if (perf.roas !== null) pieces.push(`ROAS ${perf.roas.toFixed(2)}x`);
       if (perf.targetCpa) pieces.push(`target ${money.format(perf.targetCpa)}`);
       if (perf.pacingStatus === 'under') pieces.push('spending slower than planned');
       if (perf.pacingStatus === 'over') pieces.push('spending faster than planned');
       metrics.textContent = pieces.join(' · ');
       const advice = document.createElement('span');
       advice.className = 'daily-check-action';
-      advice.textContent = signalAdvice[perf.signal];
+      advice.textContent = perf.dailyStep || signalAdvice[perf.signal];
       item.append(badge, title, metrics, advice);
       dailyList.append(item);
     }
@@ -657,6 +688,9 @@ function initTracker() {
             perfLine.className = 'boost-performance';
             const perfPieces = [`Logged: ${money.format(perf.spendToDate)} spend`, `${perf.resultsToDate} result${perf.resultsToDate === 1 ? '' : 's'}`];
             if (perf.actualCpa !== null) perfPieces.push(`cost per result ${money.format(perf.actualCpa)}`);
+            if (perf.cpc !== null) perfPieces.push(`CPC ${money.format(perf.cpc)}`);
+            if (perf.cpm !== null) perfPieces.push(`CPM ${money.format(perf.cpm)}`);
+            if (perf.roas !== null) perfPieces.push(`ROAS ${perf.roas.toFixed(2)}x`);
             if (perf.targetCpa) perfPieces.push(`target ${money.format(perf.targetCpa)}`);
             perfLine.textContent = perfPieces.join(' · ');
             card.append(perfLine);
@@ -752,7 +786,7 @@ function initTracker() {
     openEditor({
       pageName: existingPage?.pageName ?? data.pageName,
       pageUrl: existingPage?.pageUrl ?? data.pageUrl,
-      postUrl: data.postUrl,
+      postUrl: data.postUrl || (/^https:\/\/([^/]*\.)?(instagram\.com|facebook\.com|fb\.watch)\//i.test(String(data.pageUrl ?? '').trim()) ? String(data.pageUrl).trim() : ''),
       campaignId: existingCampaign?.id ?? '',
       purpose,
       desiredAction: actionByGoal[data.adGoal] || '',
@@ -901,5 +935,25 @@ function initTracker() {
   render();
   startRefreshTimer();
 }
+function initViewSwitcher() {
+  const main = document.querySelector?.('main');
+  const tabs = Array.from(document.querySelectorAll?.('[data-view-tab]') ?? []);
+  if (!main || !tabs.length) return;
+  const setView = view => {
+    if (!main.dataset) return;
+    main.dataset.activeView = view;
+    for (const tab of tabs) {
+      const active = tab.dataset?.viewTab === view;
+      tab.classList?.toggle('is-active', active);
+      tab.setAttribute?.('aria-pressed', String(active));
+    }
+  };
+  for (const tab of tabs) {
+    tab.addEventListener?.('click', () => setView(tab.dataset.viewTab));
+  }
+  document.querySelector?.('#track-campaign')?.addEventListener?.('click', () => setView('tracker'));
+  setView('plan');
+}
 updateBudget();
 initTracker();
+initViewSwitcher();

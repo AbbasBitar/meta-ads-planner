@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Prepare a structured Meta Ads campaign brief to analyze in ChatGPT.">
-  <meta name="theme-color" content="#f6f7f4">
+  <meta name="theme-color" content="#f8fafc">
   <title>Meta Ads Planner — Campaign brief</title>
   <script src="theme.js?v=dark-mode-v1"></script>
   <link rel="stylesheet" href="styles.css?v=dark-mode-v1">
@@ -13,7 +13,10 @@
   <header class="site-header">
     <div class="shell header-inner">
       <a class="brand" href="./" aria-label="Meta Ads Planner home"><span class="brand-mark" aria-hidden="true">M</span><span>Meta Ads Planner</span></a>
-      <span class="header-note">A thoughtful campaign starts with a clear brief.</span>
+      <nav class="view-switcher" aria-label="Workspace sections">
+        <button class="view-tab is-active" type="button" data-view-tab="plan" aria-pressed="true">Plan Boost</button>
+        <button class="view-tab" type="button" data-view-tab="tracker" aria-pressed="false">Tracker &amp; Daily Check</button>
+      </nav>
       <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to dark mode" aria-pressed="false"><span class="theme-toggle-icon" aria-hidden="true">☾</span><span class="theme-toggle-label">Dark mode</span></button>
     </div>
   </header>
@@ -21,28 +24,33 @@
     <section class="intro" aria-labelledby="page-title">
       <p class="eyebrow">CAMPAIGN BRIEF</p>
       <h1 id="page-title">Plan your next campaign.</h1>
-      <p>Share the details below to create a structured prompt. Review the brief, then paste it into ChatGPT for campaign recommendations.</p>
+      <p>Enter your page status, product, and budget to generate tailored audience interests, boost timing, and daily steps.</p>
     </section>
     <form id="campaign-form" novalidate>
       <section class="card" aria-labelledby="business-heading">
-        <div class="section-heading"><span class="step">01</span><div><h2 id="business-heading">Your business</h2><p>Tell us about the page and what you want to promote.</p></div></div>
+        <div class="section-heading"><span class="step">01</span><div><h2 id="business-heading">Your business &amp; page status</h2><p>Share where the page stands today and what you want to promote.</p></div></div>
         <div class="field-grid">
           <label>Where will you create the ad? <span class="required">*</span><select name="creationMethod" required><option value="Instagram Boost">Instagram Boost (in Instagram)</option><option value="Meta Ads Manager">Meta Ads Manager</option></select></label>
           <label>Primary advertising goal <span class="required">*</span><select name="adGoal" required><option value="More messages">More messages</option><option value="More profile visits">More profile visits</option><option value="More website visits">More website visits</option><option value="More reach">More reach</option><option value="More engagement">More engagement</option></select></label>
           <label>Page name <span class="required">*</span><input name="pageName" autocomplete="organization" required placeholder="e.g. Cedar & Stone Bakery"></label>
-          <label>Instagram or Facebook handle / page URL <span class="required">*</span><input name="pageUrl" required placeholder="@yourpage or https://facebook.com/yourpage"></label>
+          <label>Post URL to boost (Instagram or Facebook) <span class="required">*</span><input name="pageUrl" required placeholder="https://www.instagram.com/p/... or /reel/..."></label>
+          <label class="span-2">Current followers <span class="optional">Optional</span><input name="followerCount" type="number" min="0" step="1" placeholder="e.g. 2400" inputmode="numeric"></label>
           <label class="span-2">Business description <span class="required">*</span><textarea name="businessDescription" required rows="3" placeholder="What does your business do? Who does it serve?"></textarea></label>
           <label class="span-2">Products or services to advertise <span class="required">*</span><textarea name="products" required rows="3" placeholder="List the products, services, or offers you want to promote"></textarea></label>
         </div>
       </section>
       <section class="card" aria-labelledby="audience-heading">
-        <div class="section-heading"><span class="step">02</span><div><h2 id="audience-heading">Audience & creative</h2><p>Share your preferred reach and the post you want to use.</p></div></div>
+        <div class="section-heading"><span class="step">02</span><div><h2 id="audience-heading">Audience &amp; targeting</h2><p>Set your target location and optional age or gender preferences.</p></div></div>
         <div class="field-grid">
           <label class="span-2">Target locations <span class="required">*</span><textarea name="locations" required rows="2" placeholder="Countries or cities, e.g. Lebanon; Beirut and Saida"></textarea></label>
-          <label>Minimum age <span class="required">*</span><input name="minAge" type="number" min="18" max="65" step="1" value="18" required inputmode="numeric"></label>
-          <label>Maximum age <span class="required">*</span><input name="maxAge" type="number" min="18" max="65" step="1" value="65" required inputmode="numeric"></label>
-          <label>Gender <span class="required">*</span><select name="gender" required><option>All</option><option>Women</option><option>Men</option></select></label>
-          <label>Existing Instagram or Facebook post URL <span class="optional">Optional</span><input name="postUrl" type="url" placeholder="https://www.instagram.com/p/..."></label>
+          <details class="subtle-disclosure span-2" open>
+            <summary>Refine age &amp; gender</summary>
+            <div class="field-grid disclosure-grid">
+              <label>Minimum age <span class="required">*</span><input name="minAge" type="number" min="18" max="65" step="1" value="18" required inputmode="numeric"></label>
+              <label>Maximum age <span class="required">*</span><input name="maxAge" type="number" min="18" max="65" step="1" value="65" required inputmode="numeric"></label>
+              <label class="span-2">Gender <span class="required">*</span><select name="gender" required><option>All</option><option>Women</option><option>Men</option></select></label>
+            </div>
+          </details>
         </div>
       </section>
       <section class="card" aria-labelledby="budget-heading">
@@ -71,6 +79,12 @@
     </section>
     <section id="tracker" class="card tracker-panel" aria-labelledby="tracker-heading">
       <div class="section-heading tracker-heading"><span class="step" aria-hidden="true">04</span><div class="tracker-heading-copy"><p class="eyebrow">YOUR CAMPAIGNS</p><h2 id="tracker-heading" tabindex="-1">Campaign Tracker</h2><p>Organize your clients, pages, and planned boosts in one place.</p></div><button id="tracker-add" class="button button-primary tracker-add" type="button">+ Add campaign</button></div>
+      <div id="tracker-kpis" class="kpi-strip" aria-label="Logged performance overview" hidden>
+        <div class="kpi-card"><span>Logged spend</span><strong id="kpi-spend">$0.00</strong></div>
+        <div class="kpi-card"><span>Avg CPA</span><strong id="kpi-cpa">—</strong></div>
+        <div class="kpi-card"><span>CPC / CPM</span><strong id="kpi-cpc-cpm">—</strong></div>
+        <div class="kpi-card"><span>ROAS</span><strong id="kpi-roas">—</strong></div>
+      </div>
       <div class="tracker-toolbar" aria-label="Filter tracked campaigns"><label>Search<input id="tracker-search" type="search" placeholder="Client, page, campaign, or post"></label><label>Page<select id="tracker-page"><option value="">All pages</option></select></label><label>Status<select id="tracker-status"><option value="">All statuses</option><option>Scheduled</option><option>Active</option><option>Completed</option><option>Paused</option><option>Cancelled</option></select></label><label>Ending<select id="tracker-ending"><option value="">Any date</option><option value="soon">Within 24 hours</option></select></label></div>
       <div class="tracker-filter-options"><label>Archived<select id="tracker-archived"><option value="hide">Hide archived</option><option value="all">Include archived</option><option value="only">Archived only</option></select></label><button id="tracker-clear-filters" class="button button-secondary" type="button">Clear filters</button></div>
       <p id="tracker-summary" class="tracker-summary"></p>
@@ -113,6 +127,14 @@
           <label>Date <span class="required">*</span><input name="date" type="date" required></label>
           <label>Spend (USD) <span class="required">*</span><input name="spend" type="number" min="0" step="0.01" required placeholder="e.g. 12.50" inputmode="decimal"></label>
           <label>Results <span class="required">*</span><input name="results" type="number" min="0" step="1" required placeholder="e.g. 4" inputmode="numeric"></label>
+          <details class="subtle-disclosure span-2">
+            <summary>Optional metrics for CPC, CPM &amp; ROAS</summary>
+            <div class="field-grid disclosure-grid">
+              <label>Impressions <span class="optional">Optional</span><input name="impressions" type="number" min="0" step="1" placeholder="e.g. 5000" inputmode="numeric"></label>
+              <label>Clicks <span class="optional">Optional</span><input name="clicks" type="number" min="0" step="1" placeholder="e.g. 120" inputmode="numeric"></label>
+              <label>Revenue (USD) <span class="optional">Optional</span><input name="revenue" type="number" min="0" step="0.01" placeholder="e.g. 180" inputmode="decimal"></label>
+            </div>
+          </details>
         </div>
         <p id="results-form-error" role="alert" hidden></p>
         <div class="tracker-editor-actions"><button class="button button-primary" type="submit">Save results</button><button id="results-cancel" class="button button-secondary" type="button">Cancel</button></div>

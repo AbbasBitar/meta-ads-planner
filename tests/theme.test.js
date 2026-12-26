@@ -23,7 +23,7 @@ function harness({ saved = null, systemDark = false, storageBlocked = false, rea
       return selector === '.theme-toggle-label' ? label : selector === '.theme-toggle-icon' ? icon : null;
     }
   };
-  const themeMeta = { content: '#f6f7f4' };
+  const themeMeta = { content: '#f8fafc' };
   const document = {
     documentElement: { dataset: {} },
     readyState,
@@ -66,7 +66,7 @@ function harness({ saved = null, systemDark = false, storageBlocked = false, rea
 test('uses the system dark preference without a saved override and initializes before body', () => {
   const ui = harness({ systemDark: true });
   assert.equal(ui.document.documentElement.dataset.theme, 'dark');
-  assert.equal(ui.themeMeta.content, '#101813');
+  assert.equal(ui.themeMeta.content, '#0b0f19');
   ui.ready();
   assert.equal(ui.toggle.attributes['aria-pressed'], 'true');
   assert.equal(ui.toggle.attributes['aria-label'], 'Switch to light mode');

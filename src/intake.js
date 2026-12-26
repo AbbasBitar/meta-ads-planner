@@ -70,6 +70,14 @@ export function validateCampaign(formData) {
     problems.push({ field: 'orderingChannel', message: 'Choose how customers place orders.' });
   }
 
+  const rawFollowers = formData.followerCount;
+  if (rawFollowers !== undefined && String(rawFollowers).trim() !== '') {
+    const followers = Number(rawFollowers);
+    if (!Number.isInteger(followers) || followers < 0) {
+      problems.push({ field: 'followerCount', message: 'Current followers must be a whole number of 0 or more.' });
+    }
+  }
+
   const postUrl = String(formData.postUrl ?? '').trim();
   if (postUrl) {
     try {
@@ -93,11 +101,15 @@ function promptValue(value) {
 export function generateChatGPTPrompt(formData) {
   const { total, daily, duration } = calculateBudget(formData);
   const postUrl = String(formData.postUrl ?? '').trim() || 'Not provided';
+  const followers = formData.followerCount !== undefined && String(formData.followerCount).trim() !== ''
+    ? `${Number(formData.followerCount).toLocaleString('en-US')} followers`
+    : 'Not provided';
   const fields = [
     ['Campaign creation method', formData.creationMethod || 'Not specified; ask before giving interface steps'],
     ['Requested advertising goal', formData.adGoal || 'Not specified; recommend based on ordering channel'],
     ['Page name', formData.pageName],
-    ['Instagram/Facebook handle or page URL', formData.pageUrl],
+    ['Post URL to boost (Instagram or Facebook)', formData.pageUrl],
+    ['Current follower count', followers],
     ['Business description', formData.businessDescription],
     ['Products or services advertised', formData.products],
     ['Target locations', formData.locations],
@@ -118,8 +130,8 @@ export function generateChatGPTPrompt(formData) {
     ...fields.map(([label, value]) => `- ${label}: ${promptValue(value)}`),
     '',
     'Please cover each item:',
-    '1. Business and product analysis, including useful strengths and information gaps.',
-    '2. Likely customer segments and the needs or behaviors that make them relevant.',
+    '1. Business, page status (based on follower count), and product analysis, including useful strengths and information gaps.',
+    '2. Who will be interested in this page: likely customer segments and the needs or behaviors that make them relevant.',
     '3. Recommended target audience, with a clear rationale tied to the brief.',
     '4. Suggested targeting interests, separating verified options currently available in Meta Ads Manager from unverified ideas that require confirmation.',
     '5. Recommended campaign objective, based on how customers actually place orders and the desired action.',
@@ -127,11 +139,11 @@ export function generateChatGPTPrompt(formData) {
     '7. Geographic targeting using the supplied locations; call out any locations that need clarification.',
     '8. Whether to start with broad or interest-based targeting, and why.',
     '9. Recommended messaging or conversion destination that matches the ordering channel.',
-    '10. A suitable call to action (CTA).',
+    '10. A suitable call to action (CTA) and 2–3 short hook/caption suggestions.',
     '11. Daily and total budget recommendations. Preserve the supplied total budget and duration unless you clearly explain a suggested alternative.',
-    '12. Campaign duration and any pacing considerations.',
+    '12. Recommended boost timing & peak hours: tell me the best days of the week, exact peak hours in the target location, and how to pace the boost based on the follower count, product, and audience behavior.',
     '13. A concise campaign configuration table with columns for campaign, ad set, and ad settings.',
-    '14. A practical pre-publish checklist.',
+    '14. A practical pre-publish checklist and a clear day-by-day step plan for the boost duration (what to check and do on Day 1, Day 2–3, and Day 4+).',
     '15. Relevant assumptions, risks, missing details, and what should be verified before launch.',
     '16. Provide an exact configuration table for the SELECTED interface, including goal, audience, locations, age, gender, suggested interests, destination, total budget, duration, and CTA.',
     '17. Provide step-by-step instructions for the selected interface, ONE SCREEN AT A TIME. Stop after the current screen and wait for confirmation or a screenshot before moving on.',
