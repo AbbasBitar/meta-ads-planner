@@ -273,3 +273,50 @@ test('POST /api/analyze-boost computes final metrics, routes to gemini-4-carbon 
   assert.equal(historyAfter.totals.avgCpa, 6);
   assert.equal(historyAfter.recentBoosts[0].postMortem.performanceGrade, 'Strong');
 });
+
+test('POST /api/plan falls back to gemini-2.5-flash when configured topology model returns 429', async () => {
+  const attempted = [];
+  const fakeFetch = async (url) => {
+    const model = decodeURIComponent(/\/models\/([^:]+):generateContent/.exec(url)[1]);
+    attempted.push(model);
+    if (model === 'gemini-4-neon' || model === 'gemini-4-carbon' || model === 'gemini-helium') {
+      return new Response('{"error":{"code":429,"message":"Quota exceeded"}}', { status: 429 });
+    }
+    return new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              pageAnalysis: 'Fallback succeeded.',
+              audiencePersonas: [],
+              dailySteps: [],
+              targetingMode: 'Broad',
+              interests: ['Community'],
+              recommendedDays: 'Thu-Sun',
+              peakHours: '6-10 PM',
+              timingRationale: 'Peak local activity.',
+              objectiveAndDestination: 'More profile visits',
+              cta: 'Visit Instagram Profile',
+              captions: [],
+            }),
+          }],
+        },
+      }],
+    }), { status: 200 });
+  };
+
+  const res = await handlePlanRequest(
+    new Request('https://ads-planner.teckhub.net/api/plan', {
+      method: 'POST',
+      body: JSON.stringify(validBrief),
+    }),
+    { GEMINI_API_KEY: 'test-key' },
+    fakeFetch,
+  );
+
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.topology.mainEngine, 'gemini-2.5-flash');
+  assert.ok(attempted.includes('gemini-4-neon'));
+  assert.ok(attempted.includes('gemini-2.5-flash'));
+});

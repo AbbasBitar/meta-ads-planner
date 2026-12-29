@@ -7,6 +7,7 @@ import {
 
 const MAX_BODY_BYTES = 32_768;
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const FALLBACK_MODELS = Object.freeze(['gemini-2.5-flash', 'gemini-2.0-flash']);
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -46,38 +47,52 @@ async function readJsonBody(request) {
 }
 
 async function callGeminiJson({ apiKey, model, systemInstruction, prompt, fetchImpl = fetch }) {
-  const url = `${GEMINI_BASE_URL}/${encodeURIComponent(model)}:generateContent`;
-  const response = await fetchImpl(url, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.4,
+  const candidates = [model, ...FALLBACK_MODELS.filter(m => m !== model)];
+  let lastError = null;
+
+  for (const candidateModel of candidates) {
+    const url = `${GEMINI_BASE_URL}/${encodeURIComponent(candidateModel)}:generateContent`;
+    const response = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': apiKey,
       },
-    }),
-  });
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.4,
+        },
+      }),
+    });
 
-  if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw Object.assign(
-      new Error(`Gemini request failed for ${model} (${response.status}).`),
-      { status: 502, detail: errText.slice(0, 300) },
-    );
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      lastError = Object.assign(
+        new Error(`Gemini request failed for ${candidateModel} (${response.status}).`),
+        { status: response.status === 429 ? 429 : 502, detail: errText.slice(0, 300) },
+      );
+      if (response.status === 429 || response.status === 404 || response.status === 400) {
+        console.warn(JSON.stringify({ event: 'gemini_model_fallback', from: candidateModel, status: response.status }));
+        continue;
+      }
+      throw lastError;
+    }
+
+    const data = await response.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+    try {
+      const parsed = JSON.parse(rawText);
+      parsed.__usedModel = candidateModel;
+      return parsed;
+    } catch {
+      lastError = Object.assign(new Error(`Gemini returned non-JSON output for ${candidateModel}.`), { status: 502 });
+    }
   }
 
-  const data = await response.json();
-  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-  try {
-    return JSON.parse(rawText);
-  } catch {
-    throw Object.assign(new Error(`Gemini returned non-JSON output for ${model}.`), { status: 502 });
-  }
+  throw lastError ?? Object.assign(new Error(`Gemini request failed for ${model}.`), { status: 502 });
 }
 
 function formatHistoryContext(pageHistory) {
@@ -186,9 +201,9 @@ export async function handlePlanRequest(request, env, fetchImpl = fetch) {
   return jsonResponse({
     ok: true,
     topology: {
-      mainEngine: mainModel,
-      advancedStrategy: strategyModel,
-      quickSuggestions: captionsModel,
+      mainEngine: coreResult.__usedModel || mainModel,
+      advancedStrategy: strategyResult.__usedModel || strategyModel,
+      quickSuggestions: captionsResult.__usedModel || captionsModel,
     },
     metrics: {
       totalBudget: Number(budget.total.toFixed(2)),
@@ -393,8 +408,8 @@ export default {
       return jsonResponse({ error: 'Static assets binding unavailable.' }, 404);
     } catch (error) {
       const status = error?.status ?? 500;
-      console.error(JSON.stringify({ event: 'worker_error', path: url.pathname, status, message: error?.message }));
-      return jsonResponse({ error: error?.message || 'Internal server error.' }, status);
+      console.error(JSON.stringify({ event: 'worker_error', path: url.pathname, status, message: error?.message, detail: error?.detail }));
+      return jsonResponse({ error: error?.message || 'Internal server error.', detail: error?.detail }, status);
     }
   },
 };
