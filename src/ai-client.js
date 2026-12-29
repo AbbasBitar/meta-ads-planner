@@ -61,6 +61,7 @@ function renderAiPlan(container, data, pageHistory) {
   }
   if (plan.targetingMode) audienceCard.append(el('p', 'ai-note', `Targeting approach: ${plan.targetingMode}`));
   if (plan.interests?.length) {
+    audienceCard.append(el('p', 'ai-note', 'Primary search terms (1–2 words for Instagram Boost):'));
     const chips = el('div', 'interest-chips');
     for (const interest of plan.interests) {
       const chip = el('button', 'interest-chip', interest);
@@ -76,7 +77,27 @@ function renderAiPlan(container, data, pageHistory) {
       chips.append(chip);
     }
     audienceCard.append(chips);
-    audienceCard.append(el('p', 'ai-note', 'Click any interest chip to copy it. Verify availability in Meta Ads Manager before publishing.'));
+  }
+  if (plan.fallbackInterests?.length) {
+    audienceCard.append(el('p', 'ai-note', 'Broader backup terms (if primary terms are not listed):'));
+    const backupChips = el('div', 'interest-chips');
+    for (const interest of plan.fallbackInterests) {
+      const chip = el('button', 'interest-chip', interest);
+      chip.type = 'button';
+      chip.title = 'Click to copy backup interest';
+      chip.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard?.writeText(interest);
+          chip.classList.add('is-copied');
+          setTimeout(() => chip.classList.remove('is-copied'), 1200);
+        } catch { /* ignore clipboard failure */ }
+      });
+      backupChips.append(chip);
+    }
+    audienceCard.append(backupChips);
+  }
+  if (plan.interests?.length || plan.fallbackInterests?.length) {
+    audienceCard.append(el('p', 'ai-note', 'Click any chip to copy. If fewer than 2 appear in Instagram Boost, leave Interests blank (Broad) so location + creative filter the audience.'));
   }
   grid.append(audienceCard);
 

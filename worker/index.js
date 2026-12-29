@@ -188,8 +188,15 @@ export async function handlePlanRequest(request, env, fetchImpl = fetch) {
         apiKey: env.GEMINI_API_KEY,
         model: strategyModel,
         fetchImpl,
-        systemInstruction: 'You are a senior Meta Ads strategist. Return strict JSON only. Mark every Meta interest as a suggestion to verify in Ads Manager.',
-        prompt: `${briefText}\n\nReturn JSON with keys:\n- "targetingMode": string ("Broad" or "Interest-based" with 1-sentence reason)\n- "interests": array of 5 to 8 concise interest strings to search in Meta\n- "recommendedDays": string (best days of the week to run the boost)\n- "peakHours": string (best local hours in the target location)\n- "timingRationale": string (1-2 sentences explaining why)\n- "objectiveAndDestination": string (exact recommended objective and destination matching the ordering channel)`,
+        systemInstruction: [
+          'You are a senior Meta Ads strategist. Return strict JSON only.',
+          'CRITICAL INTEREST RULES FOR INSTAGRAM BOOST & META ADS:',
+          '- Instagram Boost only recognizes broad, canonical 1-to-2-word Meta taxonomy keywords (e.g., "Marriage", "Wedding", "Family", "Coffee", "Bakery", "Cosmetics", "Fitness", "Real estate", "Travel", "Community", "Lebanese cuisine", "Middle Eastern cuisine").',
+          '- NEVER invent long descriptive phrases (like "Private matchmaking services" or "Local artisan bread lovers") — those do NOT exist in Instagram Boost search.',
+          '- NEVER suggest religion, race, political, or sensitive-attribute interests (Meta removed them).',
+          '- Provide 5–6 ultra-standard 1–2 word keywords in "interests", plus 3–4 broader 1-word fallback categories in "fallbackInterests" in case Instagram Boost hides narrower terms.',
+        ].join(' '),
+        prompt: `${briefText}\n\nReturn JSON with keys:\n- "targetingMode": string ("Broad" or "Interest-based" with 1-sentence reason)\n- "interests": array of 5 to 6 standard 1-to-2-word Meta taxonomy keywords most likely to exist in Instagram Boost search\n- "fallbackInterests": array of 3 to 4 broader 1-word parent category keywords (e.g. "Family", "Community", "Shopping", "Food") to use if primary terms are missing\n- "recommendedDays": string (best days of the week to run the boost)\n- "peakHours": string (best local hours in the target location)\n- "timingRationale": string (1-2 sentences explaining why)\n- "objectiveAndDestination": string (exact recommended objective and destination matching the ordering channel)`,
       }),
       callGeminiJson({
         apiKey: env.GEMINI_API_KEY,
@@ -206,8 +213,8 @@ export async function handlePlanRequest(request, env, fetchImpl = fetch) {
       apiKey: env.GEMINI_API_KEY,
       model: FALLBACK_MODELS[0],
       fetchImpl,
-      systemInstruction: 'You are a senior Meta Ads specialist. Return strict JSON only. Never guarantee sales or invent verified Meta interests.',
-      prompt: `${briefText}\n\nReturn JSON with keys:\n- "pageAnalysis": string\n- "audiencePersonas": array of 3 { "segment": string, "whyInterested": string }\n- "dailySteps": array of 3 { "dayRange": string, "action": string }\n- "targetingMode": string\n- "interests": array of 5 to 8 strings\n- "recommendedDays": string\n- "peakHours": string\n- "timingRationale": string\n- "objectiveAndDestination": string\n- "cta": string\n- "captions": array of 3 { "angle": string, "hook": string, "body": string }`,
+      systemInstruction: 'You are a senior Meta Ads specialist. Return strict JSON only. Never guarantee sales. For "interests", use ONLY standard 1-to-2-word canonical Meta taxonomy keywords that exist in Instagram Boost (never long phrases, never religion/sensitive terms), plus 3-4 broader 1-word "fallbackInterests".',
+      prompt: `${briefText}\n\nReturn JSON with keys:\n- "pageAnalysis": string\n- "audiencePersonas": array of 3 { "segment": string, "whyInterested": string }\n- "dailySteps": array of 3 { "dayRange": string, "action": string }\n- "targetingMode": string\n- "interests": array of 5 to 6 standard 1-to-2-word Meta keywords\n- "fallbackInterests": array of 3 to 4 broader 1-word fallback keywords\n- "recommendedDays": string\n- "peakHours": string\n- "timingRationale": string\n- "objectiveAndDestination": string\n- "cta": string\n- "captions": array of 3 { "angle": string, "hook": string, "body": string }`,
     });
     coreResult = combined;
     strategyResult = combined;
@@ -232,6 +239,7 @@ export async function handlePlanRequest(request, env, fetchImpl = fetch) {
       dailySteps: Array.isArray(coreResult.dailySteps) ? coreResult.dailySteps : [],
       targetingMode: strategyResult.targetingMode ?? '',
       interests: Array.isArray(strategyResult.interests) ? strategyResult.interests : [],
+      fallbackInterests: Array.isArray(strategyResult.fallbackInterests) ? strategyResult.fallbackInterests : [],
       recommendedDays: strategyResult.recommendedDays ?? '',
       peakHours: strategyResult.peakHours ?? '',
       timingRationale: strategyResult.timingRationale ?? '',
