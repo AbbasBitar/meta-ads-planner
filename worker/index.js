@@ -7,7 +7,7 @@ import {
 
 const MAX_BODY_BYTES = 32_768;
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
-const FALLBACK_MODELS = Object.freeze(['gemini-2.5-flash', 'gemini-2.0-flash']);
+const FALLBACK_MODELS = Object.freeze(['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-pro']);
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -174,29 +174,45 @@ export async function handlePlanRequest(request, env, fetchImpl = fetch) {
     durationDays: budget.duration,
   }));
 
-  const [coreResult, strategyResult, captionsResult] = await Promise.all([
-    callGeminiJson({
+  let coreResult, strategyResult, captionsResult;
+  try {
+    [coreResult, strategyResult, captionsResult] = await Promise.all([
+      callGeminiJson({
+        apiKey: env.GEMINI_API_KEY,
+        model: mainModel,
+        fetchImpl,
+        systemInstruction: 'You are a Meta Ads specialist. Return strict JSON only. Do not guarantee sales or invent verified Meta interests.',
+        prompt: `${briefText}\n\nReturn JSON with keys:\n- "pageAnalysis": string (2-3 sentences evaluating the page status based on follower count and offer)\n- "audiencePersonas": array of 3 objects { "segment": string, "whyInterested": string }\n- "dailySteps": array of 3 objects { "dayRange": string, "action": string } (e.g. Day 1, Days 2-3, Days 4+)`,
+      }),
+      callGeminiJson({
+        apiKey: env.GEMINI_API_KEY,
+        model: strategyModel,
+        fetchImpl,
+        systemInstruction: 'You are a senior Meta Ads strategist. Return strict JSON only. Mark every Meta interest as a suggestion to verify in Ads Manager.',
+        prompt: `${briefText}\n\nReturn JSON with keys:\n- "targetingMode": string ("Broad" or "Interest-based" with 1-sentence reason)\n- "interests": array of 5 to 8 concise interest strings to search in Meta\n- "recommendedDays": string (best days of the week to run the boost)\n- "peakHours": string (best local hours in the target location)\n- "timingRationale": string (1-2 sentences explaining why)\n- "objectiveAndDestination": string (exact recommended objective and destination matching the ordering channel)`,
+      }),
+      callGeminiJson({
+        apiKey: env.GEMINI_API_KEY,
+        model: captionsModel,
+        fetchImpl,
+        systemInstruction: 'You are a conversion copywriter for Instagram/Facebook ads. Return strict JSON only.',
+        prompt: `${briefText}\n\nReturn JSON with keys:\n- "cta": string (recommended Meta CTA button)\n- "captions": array of 3 objects { "angle": string, "hook": string, "body": string }`,
+      }),
+    ]);
+  } catch (err) {
+    if (err?.status !== 429) throw err;
+    // Retry as a single combined call to respect low-RPM API keys
+    const combined = await callGeminiJson({
       apiKey: env.GEMINI_API_KEY,
-      model: mainModel,
+      model: FALLBACK_MODELS[0],
       fetchImpl,
-      systemInstruction: 'You are a Meta Ads specialist. Return strict JSON only. Do not guarantee sales or invent verified Meta interests.',
-      prompt: `${briefText}\n\nReturn JSON with keys:\n- "pageAnalysis": string (2-3 sentences evaluating the page status based on follower count and offer)\n- "audiencePersonas": array of 3 objects { "segment": string, "whyInterested": string }\n- "dailySteps": array of 3 objects { "dayRange": string, "action": string } (e.g. Day 1, Days 2-3, Days 4+)`,
-    }),
-    callGeminiJson({
-      apiKey: env.GEMINI_API_KEY,
-      model: strategyModel,
-      fetchImpl,
-      systemInstruction: 'You are a senior Meta Ads strategist. Return strict JSON only. Mark every Meta interest as a suggestion to verify in Ads Manager.',
-      prompt: `${briefText}\n\nReturn JSON with keys:\n- "targetingMode": string ("Broad" or "Interest-based" with 1-sentence reason)\n- "interests": array of 5 to 8 concise interest strings to search in Meta\n- "recommendedDays": string (best days of the week to run the boost)\n- "peakHours": string (best local hours in the target location)\n- "timingRationale": string (1-2 sentences explaining why)\n- "objectiveAndDestination": string (exact recommended objective and destination matching the ordering channel)`,
-    }),
-    callGeminiJson({
-      apiKey: env.GEMINI_API_KEY,
-      model: captionsModel,
-      fetchImpl,
-      systemInstruction: 'You are a conversion copywriter for Instagram/Facebook ads. Return strict JSON only.',
-      prompt: `${briefText}\n\nReturn JSON with keys:\n- "cta": string (recommended Meta CTA button)\n- "captions": array of 3 objects { "angle": string, "hook": string, "body": string }`,
-    }),
-  ]);
+      systemInstruction: 'You are a senior Meta Ads specialist. Return strict JSON only. Never guarantee sales or invent verified Meta interests.',
+      prompt: `${briefText}\n\nReturn JSON with keys:\n- "pageAnalysis": string\n- "audiencePersonas": array of 3 { "segment": string, "whyInterested": string }\n- "dailySteps": array of 3 { "dayRange": string, "action": string }\n- "targetingMode": string\n- "interests": array of 5 to 8 strings\n- "recommendedDays": string\n- "peakHours": string\n- "timingRationale": string\n- "objectiveAndDestination": string\n- "cta": string\n- "captions": array of 3 { "angle": string, "hook": string, "body": string }`,
+    });
+    coreResult = combined;
+    strategyResult = combined;
+    captionsResult = combined;
+  }
 
   return jsonResponse({
     ok: true,
@@ -380,6 +396,18 @@ export default {
           topology: AI_TOPOLOGY,
           hasApiKey: Boolean(env.GEMINI_API_KEY),
         });
+      }
+
+      if (url.pathname === '/api/models' && request.method === 'GET') {
+        if (!env.GEMINI_API_KEY) return jsonResponse({ error: 'GEMINI_API_KEY is not set.' }, 503);
+        const res = await fetch(`${GEMINI_BASE_URL}?pageSize=50`, {
+          headers: { 'x-goog-api-key': env.GEMINI_API_KEY },
+        });
+        const data = await res.json().catch(() => ({}));
+        const models = (data.models || [])
+          .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+          .map(m => m.name.replace(/^models\//, ''));
+        return jsonResponse({ ok: res.ok, status: res.status, models });
       }
 
       if (url.pathname === '/api/plan') {

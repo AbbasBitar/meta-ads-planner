@@ -168,7 +168,8 @@ function initAiClient() {
           if (payload.code === 'MISSING_API_KEY') {
             status.textContent = 'Cloudflare Worker is connected, but GEMINI_API_KEY is not set yet. Set the Worker secret to enable live AI generation, or use Prompt for AI.';
           } else {
-            status.textContent = payload.error || 'Could not reach /api/plan. Run via Cloudflare Workers or use Prompt for AI.';
+            const detail = payload.detail ? ` Details: ${payload.detail}` : '';
+            status.textContent = `${payload.error || 'Could not reach /api/plan.'}${detail}`;
           }
           return;
         }
