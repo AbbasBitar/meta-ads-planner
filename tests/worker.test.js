@@ -62,34 +62,26 @@ test('POST /api/plan validates brief and returns 503 with deterministic math whe
   assert.equal(body.metrics.dailyBudget, 20);
 });
 
-test('POST /api/plan fans out across gemini-4-neon, gemini-4-carbon, and gemini-helium', async () => {
+test('POST /api/plan uses a single fast Gemini Flash call to save quota and speed up responses', async () => {
   const calledModels = [];
   const fakeFetch = async (url) => {
     const match = /\/models\/([^:]+):generateContent/.exec(url);
     const model = decodeURIComponent(match[1]);
     calledModels.push(model);
-    let payload = {};
-    if (model === 'gemini-4-neon') {
-      payload = {
-        pageAnalysis: 'Healthy growing page with 2,400 followers.',
-        audiencePersonas: [{ segment: 'Local food lovers', whyInterested: 'Fresh artisan bread.' }],
-        dailySteps: [{ dayRange: 'Day 1', action: 'Launch and let Meta learn.' }],
-      };
-    } else if (model === 'gemini-4-carbon') {
-      payload = {
-        targetingMode: 'Interest-based with a focused local radius.',
-        interests: ['Artisan bread', 'Specialty coffee'],
-        recommendedDays: 'Thursday to Sunday',
-        peakHours: '6:00 PM - 10:00 PM Beirut time',
-        timingRationale: 'Evening browsing peaks ahead of weekend orders.',
-        objectiveAndDestination: 'More messages -> Instagram Direct',
-      };
-    } else if (model === 'gemini-helium') {
-      payload = {
-        cta: 'Send Message',
-        captions: [{ angle: 'Freshness', hook: 'Warm sourdough out of the oven', body: 'DM us to reserve your box.' }],
-      };
-    }
+    const payload = {
+      pageAnalysis: 'Healthy growing page with 2,400 followers.',
+      audiencePersonas: [{ segment: 'Local food lovers', whyInterested: 'Fresh artisan bread.' }],
+      dailySteps: [{ dayRange: 'Day 1', action: 'Launch and let Meta learn.' }],
+      targetingMode: 'Interest-based with a focused local radius.',
+      interests: ['Bakery', 'Coffee'],
+      fallbackInterests: ['Food', 'Community'],
+      recommendedDays: 'Thursday to Sunday',
+      peakHours: '6:00 PM - 10:00 PM Beirut time',
+      timingRationale: 'Evening browsing peaks ahead of weekend orders.',
+      objectiveAndDestination: 'More messages -> Instagram Direct',
+      cta: 'Send Message',
+      captions: [{ angle: 'Freshness', hook: 'Warm sourdough out of the oven', body: 'DM us to reserve your box.' }],
+    };
     return new Response(JSON.stringify({
       candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
     }), { status: 200 });
@@ -106,14 +98,15 @@ test('POST /api/plan fans out across gemini-4-neon, gemini-4-carbon, and gemini-
 
   assert.equal(res.status, 200);
   const json = await res.json();
-  assert.deepEqual(calledModels.sort(), ['gemini-4-carbon', 'gemini-4-neon', 'gemini-helium']);
+  assert.deepEqual(calledModels, ['gemini-2.5-flash']);
   assert.equal(json.metrics.dailyBudget, 20);
   assert.equal(json.plan.recommendedDays, 'Thursday to Sunday');
   assert.equal(json.plan.interests.length, 2);
+  assert.equal(json.plan.fallbackInterests.length, 2);
   assert.equal(json.plan.captions[0].hook, 'Warm sourdough out of the oven');
 });
 
-test('POST /api/daily-tip computes deterministic CPC, CPM, ROAS and routes to gemini-helium', async () => {
+test('POST /api/daily-tip computes deterministic CPC, CPM, ROAS and uses fast Flash model', async () => {
   let calledModel = '';
   const fakeFetch = async (url) => {
     calledModel = decodeURIComponent(/\/models\/([^:]+):generateContent/.exec(url)[1]);
@@ -144,7 +137,7 @@ test('POST /api/daily-tip computes deterministic CPC, CPM, ROAS and routes to ge
 
   assert.equal(res.status, 200);
   const json = await res.json();
-  assert.equal(calledModel, 'gemini-helium');
+  assert.equal(calledModel, 'gemini-2.5-flash');
   assert.equal(json.metrics.cpc, 0.25);
   assert.equal(json.metrics.cpm, 5);
   assert.equal(json.metrics.roas, 5);
@@ -200,29 +193,19 @@ test('POST /api/analyze-boost computes final metrics, routes to gemini-4-carbon 
   const fakeFetch = async (url) => {
     const model = decodeURIComponent(/\/models\/([^:]+):generateContent/.exec(url)[1]);
     calledModels.push(model);
-    if (model === 'gemini-4-carbon') {
-      return new Response(JSON.stringify({
-        candidates: [{
-          content: {
-            parts: [{
-              text: JSON.stringify({
-                performanceGrade: 'Strong',
-                verdict: 'Delivered 15 results at $6.00 CPA with 5x ROAS.',
-                whatWorked: ['Strong click-through at $0.30 CPC'],
-                whatToChange: ['Tighten DM reply script to bring CPA under $5.00'],
-                nextBoostStrategy: 'Re-run on Friday–Sunday evenings with a faster DM offer.',
-                suggestedNextTargetCpa: 4.5,
-              }),
-            }],
-          },
-        }],
-      }), { status: 200 });
-    }
     return new Response(JSON.stringify({
       candidates: [{
         content: {
           parts: [{
-            text: JSON.stringify({ nextHooks: ['Fresh batch drops Friday at 6 PM'] }),
+            text: JSON.stringify({
+              performanceGrade: 'Strong',
+              verdict: 'Delivered 15 results at $6.00 CPA with 5x ROAS.',
+              whatWorked: ['Strong click-through at $0.30 CPC'],
+              whatToChange: ['Tighten DM reply script to bring CPA under $5.00'],
+              nextBoostStrategy: 'Re-run on Friday–Sunday evenings with a faster DM offer.',
+              suggestedNextTargetCpa: 4.5,
+              nextHooks: ['Fresh batch drops Friday at 6 PM'],
+            }),
           }],
         },
       }],
@@ -257,7 +240,7 @@ test('POST /api/analyze-boost computes final metrics, routes to gemini-4-carbon 
 
   assert.equal(res.status, 200);
   const json = await res.json();
-  assert.deepEqual(calledModels.sort(), ['gemini-4-carbon', 'gemini-helium']);
+  assert.deepEqual(calledModels, ['gemini-2.5-flash']);
   assert.equal(json.metrics.cpa, 6);
   assert.equal(json.metrics.cpc, 0.3);
   assert.equal(json.metrics.cpm, 5);
@@ -274,12 +257,12 @@ test('POST /api/analyze-boost computes final metrics, routes to gemini-4-carbon 
   assert.equal(historyAfter.recentBoosts[0].postMortem.performanceGrade, 'Strong');
 });
 
-test('POST /api/plan falls back to gemini-2.5-flash when configured topology model returns 429', async () => {
+test('POST /api/plan falls back to gemini-2.5-flash-lite when gemini-2.5-flash returns 429', async () => {
   const attempted = [];
   const fakeFetch = async (url) => {
     const model = decodeURIComponent(/\/models\/([^:]+):generateContent/.exec(url)[1]);
     attempted.push(model);
-    if (model === 'gemini-4-neon' || model === 'gemini-4-carbon' || model === 'gemini-helium') {
+    if (model === 'gemini-2.5-flash') {
       return new Response('{"error":{"code":429,"message":"Quota exceeded"}}', { status: 429 });
     }
     return new Response(JSON.stringify({
@@ -292,6 +275,7 @@ test('POST /api/plan falls back to gemini-2.5-flash when configured topology mod
               dailySteps: [],
               targetingMode: 'Broad',
               interests: ['Community'],
+              fallbackInterests: ['Family'],
               recommendedDays: 'Thu-Sun',
               peakHours: '6-10 PM',
               timingRationale: 'Peak local activity.',
@@ -316,7 +300,6 @@ test('POST /api/plan falls back to gemini-2.5-flash when configured topology mod
 
   assert.equal(res.status, 200);
   const json = await res.json();
-  assert.equal(json.topology.mainEngine, 'gemini-2.5-flash');
-  assert.ok(attempted.includes('gemini-4-neon'));
-  assert.ok(attempted.includes('gemini-2.5-flash'));
+  assert.equal(json.topology.mainEngine, 'gemini-2.5-flash-lite');
+  assert.deepEqual(attempted, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
 });

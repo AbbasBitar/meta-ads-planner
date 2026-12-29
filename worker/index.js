@@ -7,7 +7,8 @@ import {
 
 const MAX_BODY_BYTES = 32_768;
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
-const FALLBACK_MODELS = Object.freeze(['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-pro']);
+const FAST_MODELS = Object.freeze(['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+const REQUEST_TIMEOUT_MS = 15_000;
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -47,26 +48,40 @@ async function readJsonBody(request) {
 }
 
 async function callGeminiJson({ apiKey, model, systemInstruction, prompt, fetchImpl = fetch }) {
-  const candidates = [model, ...FALLBACK_MODELS.filter(m => m !== model)];
+  const candidates = [model, ...FAST_MODELS.filter(m => m !== model)];
   let lastError = null;
 
   for (const candidateModel of candidates) {
     const url = `${GEMINI_BASE_URL}/${encodeURIComponent(candidateModel)}:generateContent`;
-    const response = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemInstruction }] },
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.4,
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
-      }),
-    });
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.4,
+          },
+        }),
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = Object.assign(
+        new Error(err?.name === 'AbortError' ? `Gemini timed out for ${candidateModel}.` : `Network error calling ${candidateModel}.`),
+        { status: 504 },
+      );
+      continue;
+    }
+    clearTimeout(timer);
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
@@ -164,69 +179,37 @@ export async function handlePlanRequest(request, env, fetchImpl = fetch) {
   }
 
   const briefText = buildBriefSummary(body, budget);
-  const mainModel = selectModelForTask('main');
-  const strategyModel = selectModelForTask('strategy');
-  const captionsModel = selectModelForTask('captions');
+  const primaryModel = FAST_MODELS[0];
 
   console.log(JSON.stringify({
     event: 'plan_generation_start',
-    models: { mainModel, strategyModel, captionsModel },
+    model: primaryModel,
     durationDays: budget.duration,
   }));
 
-  let coreResult, strategyResult, captionsResult;
-  try {
-    [coreResult, strategyResult, captionsResult] = await Promise.all([
-      callGeminiJson({
-        apiKey: env.GEMINI_API_KEY,
-        model: mainModel,
-        fetchImpl,
-        systemInstruction: 'You are a Meta Ads specialist. Return strict JSON only. Do not guarantee sales or invent verified Meta interests.',
-        prompt: `${briefText}\n\nReturn JSON with keys:\n- "pageAnalysis": string (2-3 sentences evaluating the page status based on follower count and offer)\n- "audiencePersonas": array of 3 objects { "segment": string, "whyInterested": string }\n- "dailySteps": array of 3 objects { "dayRange": string, "action": string } (e.g. Day 1, Days 2-3, Days 4+)`,
-      }),
-      callGeminiJson({
-        apiKey: env.GEMINI_API_KEY,
-        model: strategyModel,
-        fetchImpl,
-        systemInstruction: [
-          'You are a senior Meta Ads strategist. Return strict JSON only.',
-          'CRITICAL INTEREST RULES FOR INSTAGRAM BOOST & META ADS:',
-          '- Instagram Boost only recognizes broad, canonical 1-to-2-word Meta taxonomy keywords (e.g., "Marriage", "Wedding", "Family", "Coffee", "Bakery", "Cosmetics", "Fitness", "Real estate", "Travel", "Community", "Lebanese cuisine", "Middle Eastern cuisine").',
-          '- NEVER invent long descriptive phrases (like "Private matchmaking services" or "Local artisan bread lovers") — those do NOT exist in Instagram Boost search.',
-          '- NEVER suggest religion, race, political, or sensitive-attribute interests (Meta removed them).',
-          '- Provide 5–6 ultra-standard 1–2 word keywords in "interests", plus 3–4 broader 1-word fallback categories in "fallbackInterests" in case Instagram Boost hides narrower terms.',
-        ].join(' '),
-        prompt: `${briefText}\n\nReturn JSON with keys:\n- "targetingMode": string ("Broad" or "Interest-based" with 1-sentence reason)\n- "interests": array of 5 to 6 standard 1-to-2-word Meta taxonomy keywords most likely to exist in Instagram Boost search\n- "fallbackInterests": array of 3 to 4 broader 1-word parent category keywords (e.g. "Family", "Community", "Shopping", "Food") to use if primary terms are missing\n- "recommendedDays": string (best days of the week to run the boost)\n- "peakHours": string (best local hours in the target location)\n- "timingRationale": string (1-2 sentences explaining why)\n- "objectiveAndDestination": string (exact recommended objective and destination matching the ordering channel)`,
-      }),
-      callGeminiJson({
-        apiKey: env.GEMINI_API_KEY,
-        model: captionsModel,
-        fetchImpl,
-        systemInstruction: 'You are a conversion copywriter for Instagram/Facebook ads. Return strict JSON only.',
-        prompt: `${briefText}\n\nReturn JSON with keys:\n- "cta": string (recommended Meta CTA button)\n- "captions": array of 3 objects { "angle": string, "hook": string, "body": string }`,
-      }),
-    ]);
-  } catch (err) {
-    if (err?.status !== 429) throw err;
-    // Retry as a single combined call to respect low-RPM API keys
-    const combined = await callGeminiJson({
-      apiKey: env.GEMINI_API_KEY,
-      model: FALLBACK_MODELS[0],
-      fetchImpl,
-      systemInstruction: 'You are a senior Meta Ads specialist. Return strict JSON only. Never guarantee sales. For "interests", use ONLY standard 1-to-2-word canonical Meta taxonomy keywords that exist in Instagram Boost (never long phrases, never religion/sensitive terms), plus 3-4 broader 1-word "fallbackInterests".',
-      prompt: `${briefText}\n\nReturn JSON with keys:\n- "pageAnalysis": string\n- "audiencePersonas": array of 3 { "segment": string, "whyInterested": string }\n- "dailySteps": array of 3 { "dayRange": string, "action": string }\n- "targetingMode": string\n- "interests": array of 5 to 6 standard 1-to-2-word Meta keywords\n- "fallbackInterests": array of 3 to 4 broader 1-word fallback keywords\n- "recommendedDays": string\n- "peakHours": string\n- "timingRationale": string\n- "objectiveAndDestination": string\n- "cta": string\n- "captions": array of 3 { "angle": string, "hook": string, "body": string }`,
-    });
-    coreResult = combined;
-    strategyResult = combined;
-    captionsResult = combined;
-  }
+  // Single combined request to keep response fast and preserve API quota (1 call instead of 3)
+  const result = await callGeminiJson({
+    apiKey: env.GEMINI_API_KEY,
+    model: primaryModel,
+    fetchImpl,
+    systemInstruction: [
+      'You are a senior Meta Ads specialist. Return strict JSON only. Never guarantee sales.',
+      'CRITICAL INTEREST RULES FOR INSTAGRAM BOOST & META ADS:',
+      '- Instagram Boost only recognizes broad, canonical 1-to-2-word Meta taxonomy keywords (e.g., "Marriage", "Wedding", "Family", "Coffee", "Bakery", "Cosmetics", "Fitness", "Real estate", "Travel", "Community", "Lebanese cuisine", "Middle Eastern cuisine").',
+      '- NEVER invent long descriptive phrases — those do NOT exist in Instagram Boost search.',
+      '- NEVER suggest religion, race, political, or sensitive-attribute interests (Meta removed them).',
+      '- Provide 5-6 ultra-standard 1-2 word keywords in "interests", plus 3-4 broader 1-word fallback categories in "fallbackInterests".',
+    ].join(' '),
+    prompt: `${briefText}\n\nReturn JSON with keys:\n- "pageAnalysis": string (2-3 sentences evaluating the page status based on follower count and offer)\n- "audiencePersonas": array of 3 objects { "segment": string, "whyInterested": string }\n- "dailySteps": array of 3 objects { "dayRange": string, "action": string } (e.g. Day 1, Days 2-3, Days 4+)\n- "targetingMode": string ("Broad" or "Interest-based" with 1-sentence reason)\n- "interests": array of 5 to 6 standard 1-to-2-word Meta taxonomy keywords\n- "fallbackInterests": array of 3 to 4 broader 1-word parent category keywords\n- "recommendedDays": string (best days of the week to run the boost)\n- "peakHours": string (best local hours in the target location)\n- "timingRationale": string (1-2 sentences explaining why)\n- "objectiveAndDestination": string (exact recommended objective and destination matching the ordering channel)\n- "cta": string (recommended Meta CTA button)\n- "captions": array of 3 objects { "angle": string, "hook": string, "body": string }`,
+  });
 
+  const usedModel = result.__usedModel || primaryModel;
   return jsonResponse({
     ok: true,
     topology: {
-      mainEngine: coreResult.__usedModel || mainModel,
-      advancedStrategy: strategyResult.__usedModel || strategyModel,
-      quickSuggestions: captionsResult.__usedModel || captionsModel,
+      mainEngine: usedModel,
+      advancedStrategy: usedModel,
+      quickSuggestions: usedModel,
     },
     metrics: {
       totalBudget: Number(budget.total.toFixed(2)),
@@ -234,18 +217,18 @@ export async function handlePlanRequest(request, env, fetchImpl = fetch) {
       dailyBudget: deterministicMetrics.dailyBudget,
     },
     plan: {
-      pageAnalysis: coreResult.pageAnalysis ?? '',
-      audiencePersonas: Array.isArray(coreResult.audiencePersonas) ? coreResult.audiencePersonas : [],
-      dailySteps: Array.isArray(coreResult.dailySteps) ? coreResult.dailySteps : [],
-      targetingMode: strategyResult.targetingMode ?? '',
-      interests: Array.isArray(strategyResult.interests) ? strategyResult.interests : [],
-      fallbackInterests: Array.isArray(strategyResult.fallbackInterests) ? strategyResult.fallbackInterests : [],
-      recommendedDays: strategyResult.recommendedDays ?? '',
-      peakHours: strategyResult.peakHours ?? '',
-      timingRationale: strategyResult.timingRationale ?? '',
-      objectiveAndDestination: strategyResult.objectiveAndDestination ?? '',
-      cta: captionsResult.cta ?? '',
-      captions: Array.isArray(captionsResult.captions) ? captionsResult.captions : [],
+      pageAnalysis: result.pageAnalysis ?? '',
+      audiencePersonas: Array.isArray(result.audiencePersonas) ? result.audiencePersonas : [],
+      dailySteps: Array.isArray(result.dailySteps) ? result.dailySteps : [],
+      targetingMode: result.targetingMode ?? '',
+      interests: Array.isArray(result.interests) ? result.interests : [],
+      fallbackInterests: Array.isArray(result.fallbackInterests) ? result.fallbackInterests : [],
+      recommendedDays: result.recommendedDays ?? '',
+      peakHours: result.peakHours ?? '',
+      timingRationale: result.timingRationale ?? '',
+      objectiveAndDestination: result.objectiveAndDestination ?? '',
+      cta: result.cta ?? '',
+      captions: Array.isArray(result.captions) ? result.captions : [],
     },
   });
 }
@@ -276,7 +259,7 @@ export async function handleDailyTipRequest(request, env, fetchImpl = fetch) {
     );
   }
 
-  const model = selectModelForTask('suggestions');
+  const model = FAST_MODELS[0];
   const tip = await callGeminiJson({
     apiKey: env.GEMINI_API_KEY,
     model,
@@ -287,7 +270,7 @@ export async function handleDailyTipRequest(request, env, fetchImpl = fetch) {
 
   return jsonResponse({
     ok: true,
-    model,
+    model: tip.__usedModel || model,
     metrics: { ...metrics, cpa },
     decision: tip.decision ?? 'Watch',
     tip: tip.tip ?? '',
@@ -327,8 +310,7 @@ export async function handleAnalyzeBoostRequest(request, env, fetchImpl = fetch)
     );
   }
 
-  const strategyModel = selectModelForTask('strategy');
-  const hooksModel = selectModelForTask('captions');
+  const model = FAST_MODELS[0];
 
   const boostReport = [
     `Page name: ${boost.pageName || 'Customer page'}`,
@@ -347,31 +329,24 @@ export async function handleAnalyzeBoostRequest(request, env, fetchImpl = fetch)
 
   console.log(JSON.stringify({
     event: 'boost_analysis_start',
-    models: { strategyModel, hooksModel },
+    model,
     spend,
     results,
   }));
 
-  const [analysis, hooks] = await Promise.all([
-    callGeminiJson({
-      apiKey: env.GEMINI_API_KEY,
-      model: strategyModel,
-      fetchImpl,
-      systemInstruction: 'You are a senior Meta Ads performance analyst. Compare this boost against its target and the customer history so the next boost performs better. Return strict JSON only.',
-      prompt: `${boostReport}\n\nReturn JSON with keys:\n- "performanceGrade": string ("Strong", "Solid", "Needs Improvement", or "Underperformed")\n- "verdict": string (2 concise sentences summarizing how this boost performed vs target and history)\n- "whatWorked": array of 2 to 3 short bullet strings\n- "whatToChange": array of 2 to 3 concrete adjustments for the next boost (targeting, creative, timing, or budget)\n- "nextBoostStrategy": string (2-3 sentences describing the exact improved game plan for this customer's next boost)\n- "suggestedNextTargetCpa": number or null (realistic USD target CPA for the next boost based on actual results)`,
-    }),
-    callGeminiJson({
-      apiKey: env.GEMINI_API_KEY,
-      model: hooksModel,
-      fetchImpl,
-      systemInstruction: 'You are a Meta Ads creative strategist. Return strict JSON only.',
-      prompt: `${boostReport}\n\nReturn JSON with key:\n- "nextHooks": array of 3 short, fresh creative hook ideas to test in this customer's next boost`,
-    }),
-  ]);
+  // Single fast combined call (saves quota and avoids slow timeouts)
+  const analysis = await callGeminiJson({
+    apiKey: env.GEMINI_API_KEY,
+    model,
+    fetchImpl,
+    systemInstruction: 'You are a senior Meta Ads performance analyst. Compare this boost against its target and customer history so the next boost performs better. Return strict JSON only.',
+    prompt: `${boostReport}\n\nReturn JSON with keys:\n- "performanceGrade": string ("Strong", "Solid", "Needs Improvement", or "Underperformed")\n- "verdict": string (2 concise sentences summarizing how this boost performed vs target and history)\n- "whatWorked": array of 2 to 3 short bullet strings\n- "whatToChange": array of 2 to 3 concrete adjustments for the next boost (targeting, creative, timing, or budget)\n- "nextBoostStrategy": string (2-3 sentences describing the exact improved game plan for this customer's next boost)\n- "suggestedNextTargetCpa": number or null (realistic USD target CPA for the next boost based on actual results)\n- "nextHooks": array of 3 short, fresh creative hook ideas to test in this customer's next boost`,
+  });
 
+  const usedModel = analysis.__usedModel || model;
   return jsonResponse({
     ok: true,
-    models: { strategy: strategyModel, hooks: hooksModel },
+    models: { strategy: usedModel, hooks: usedModel },
     metrics: { ...metrics, cpa, budgetUtilizationPct },
     postMortem: {
       analyzedAt: new Date().toISOString(),
@@ -383,7 +358,7 @@ export async function handleAnalyzeBoostRequest(request, env, fetchImpl = fetch)
       suggestedNextTargetCpa: Number.isFinite(Number(analysis.suggestedNextTargetCpa)) && Number(analysis.suggestedNextTargetCpa) > 0
         ? Math.round(Number(analysis.suggestedNextTargetCpa) * 100) / 100
         : null,
-      nextHooks: Array.isArray(hooks.nextHooks) ? hooks.nextHooks : [],
+      nextHooks: Array.isArray(analysis.nextHooks) ? analysis.nextHooks : [],
     },
   });
 }

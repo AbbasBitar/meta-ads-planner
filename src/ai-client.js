@@ -174,7 +174,7 @@ function initAiClient() {
       status.className = 'ai-status';
       status.textContent = pageHistory?.totalBoosts
         ? `Analyzing ${pageHistory.totalBoosts} past boost${pageHistory.totalBoosts === 1 ? '' : 's'} for ${pageHistory.pageName} and generating an improved strategy...`
-        : 'Generating strategy with Gemini (gemini-4-neon, gemini-4-carbon, gemini-helium)...';
+        : 'Generating fast boost strategy with Gemini Flash...';
       panel.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
 
       try {
